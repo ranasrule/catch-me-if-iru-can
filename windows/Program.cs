@@ -1120,10 +1120,13 @@ namespace CatChase
                 }
                 else if (musicNow && !grooming && !bellyUp && !sniffing && !stalking && stretching < 0)
                 {
-                    // music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s loop, repeats while the music plays)
+                    // music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s),
+                    // then the direction flips and she moonwalks back the other way - forever while music plays
                     dancing = true;
                     danceT += dt;
                     double dtm0 = danceT % 6.6;
+                    int loopNo = (int)(danceT / 6.6);
+                    dir = (loopNo % 2 == 0) ? 1 : -1;   // every loop she turns around
                     if (dtm0 < 3.2)
                     {
                         // moonwalk: she glides BACKWARD, i.e. opposite to the way she faces

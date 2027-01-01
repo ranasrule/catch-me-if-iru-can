@@ -41,7 +41,7 @@ except ImportError:
     sys.exit(1)
 
 APP_NAME = "Catch Me If Iru Can"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(HERE, "sprites")
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".config", "iru", "config.json")
@@ -789,10 +789,14 @@ class Iru(QWidget):
                     self.swipeCool = 1.0 + self.rnd.random() * 1.4
                 changed = True
             elif music_now and not self.grooming and not self.bellyUp and not self.sniffing and not self.stalking and self.stretching < 0:
-                # music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s loop, repeats while the music plays)
+                # music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s),
+                # then the direction flips and she moonwalks back the other way - forever while music plays
                 self.dancing = True
                 self.danceT += dt
-                if (self.danceT % 6.6) < 3.2:
+                loop_pos = self.danceT % 6.6
+                loop_no = int(self.danceT / 6.6)
+                self.dir = 1 if loop_no % 2 == 0 else -1     # every loop she turns around
+                if loop_pos < 3.2:
                     # moonwalk: she glides BACKWARD, i.e. opposite to the way she faces
                     gx = self.cx + (1.0 if self.dir < 0 else -1.0) * 34.0 * dt
                     half = self.dw * 0.60

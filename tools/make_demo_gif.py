@@ -72,6 +72,7 @@ class Sprites:
                         ("cat_scratch.png", "cat_scratch2.png", "cat_scratch3.png", "cat_scratch4.png")]
         self.dance = [_fit(_load(n), ch) for n in
                       ("cat_dance.png", "cat_dance2.png", "cat_dance3.png", "cat_dance4.png", "cat_dance5.png")]
+        self.dance_l = [p.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for p in self.dance]
 
 
 # --------------------------------------------------------------------------- #
@@ -313,20 +314,28 @@ def build_frames():
         add(sp.scratch[i % 4], cur[0] - 44, cur[1] + 20, cur, cap, pressed=True)
 
     # 12) music plays -> the moonwalk / spin / tiptoe routine with music notes
-    cap = "music! moonwalk → spin → frozen tiptoe  ♪"
+    cap = "music! moonwalk → spin → tiptoe  …then back the other way ♪"
     cur = (480, 330)
     restx = cur[0] - 40
     resty = cur[1] - 12
-    # moonwalk: slow strides that glide backwards (decreasing x while she faces right)
+    # loop 1: faces right, moonwalks gliding to the LEFT
     for i in range(24):
         k = (i // 6) % 2
-        add(sp.dance[k], restx - i * 2.2, resty, cur, cap, notes=(i / 24.0))
-    # spin: two frames, six beats
+        add(sp.dance[k], restx - i * 2.0, resty, cur, cap, notes=(i / 24.0))
     for i, k in enumerate([2, 2, 2, 3, 3, 3]):
-        add(sp.dance[k], restx - 52, resty, cur, cap, notes=0.3 + i / 12.0)
-    # frozen tiptoe pose
-    for i in range(10):
-        add(sp.dance[4], restx - 52, resty, cur, cap, notes=0.6 + i / 20.0)
+        add(sp.dance[k], restx - 48, resty, cur, cap, notes=0.3 + i / 12.0)
+    for i in range(8):
+        add(sp.dance[4], restx - 48, resty, cur, cap, notes=0.6 + i / 16.0)
+    # loop 2: turns around (mirrored) and moonwalks gliding to the RIGHT
+    bx = restx - 48
+    for i in range(24):
+        k = (i // 6) % 2
+        add(sp.dance_l[k], bx + i * 2.0, resty, cur, cap, notes=(i / 24.0))
+    for i, k in enumerate([2, 2, 2, 3, 3, 3]):
+        add(sp.dance_l[k], bx + 48, resty, cur, cap, notes=0.3 + i / 12.0)
+    for i in range(8):
+        add(sp.dance_l[4], bx + 48, resty, cur, cap, notes=0.6 + i / 16.0)
+
     cap = "…and back to sitting by your cursor"
     cur = (680, 326)
     for i in range(6):
