@@ -313,12 +313,20 @@ def build_frames():
         add(sp.scratch[i % 4], cur[0] - 44, cur[1] + 20, cur, cap, pressed=True)
 
     # 12) music plays -> the moonwalk / spin / tiptoe routine with music notes
-    cap = "music! moonwalk → spin → tiptoe  ♪"
+    cap = "music! moonwalk → spin → frozen tiptoe  ♪"
     cur = (480, 330)
-    rest = (cur[0] - 40, cur[1] - 12)
-    seq = [0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 4]
-    for i, k in enumerate(seq):
-        add(sp.dance[k], rest[0], rest[1], cur, cap, notes=(i / 7.0))
+    restx = cur[0] - 40
+    resty = cur[1] - 12
+    # moonwalk: slow strides that glide backwards (decreasing x while she faces right)
+    for i in range(24):
+        k = (i // 6) % 2
+        add(sp.dance[k], restx - i * 2.2, resty, cur, cap, notes=(i / 24.0))
+    # spin: two frames, six beats
+    for i, k in enumerate([2, 2, 2, 3, 3, 3]):
+        add(sp.dance[k], restx - 52, resty, cur, cap, notes=0.3 + i / 12.0)
+    # frozen tiptoe pose
+    for i in range(10):
+        add(sp.dance[4], restx - 52, resty, cur, cap, notes=0.6 + i / 20.0)
     cap = "…and back to sitting by your cursor"
     cur = (680, 326)
     for i in range(6):

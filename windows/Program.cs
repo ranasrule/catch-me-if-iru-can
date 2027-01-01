@@ -369,7 +369,7 @@ namespace CatChase
 
         static void Decay()
         {
-            if (Music && (DateTime.Now - lastMusic).TotalSeconds > 2.5) Music = false;
+            if (Music && (DateTime.Now - lastMusic).TotalSeconds > 4.0) Music = false;
         }
     }
 
@@ -1120,14 +1120,14 @@ namespace CatChase
                 }
                 else if (musicNow && !grooming && !bellyUp && !sniffing && !stalking && stretching < 0)
                 {
-                    // music is playing: the routine - moonwalk glide, spin, standing on toes (3.2 s loop)
+                    // music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s loop, repeats while the music plays)
                     dancing = true;
                     danceT += dt;
-                    double dtm0 = danceT % 3.2;
-                    if (dtm0 < 1.0)
+                    double dtm0 = danceT % 6.6;
+                    if (dtm0 < 3.2)
                     {
                         // moonwalk: she glides BACKWARD, i.e. opposite to the way she faces
-                        double gx = cx + (dir < 0 ? 1.0 : -1.0) * 48.0 * dt;
+                        double gx = cx + (dir < 0 ? 1.0 : -1.0) * 34.0 * dt;
                         double half = dw * 0.60;
                         if (gx > vs.Left + half && gx < vs.Right - half) cx = (float)gx;
                     }
@@ -1419,16 +1419,16 @@ namespace CatChase
             }
             else if (dancing && sitting)
             {
-                // routine on a 3.2 s loop: moonwalk (0-1.0 s) -> spin (1.0-1.6 s) -> standing on toes (1.6-3.2 s)
-                double dtm = danceT % 3.2;
+                // routine on a 6.6 s loop: moonwalk (0-3.2 s, 8 slow strides) -> spin (3.2-4.4 s) -> frozen tiptoe (4.4-6.6 s)
+                double dtm = danceT % 6.6;
                 int dk;
-                if (dtm < 1.0) dk = (int)(dtm / 0.25) % 2;                    // moonwalk stride A / B
-                else if (dtm < 1.6) dk = 2 + (int)((dtm - 1.0) / 0.30) % 2;   // spin, back then front-left
-                else dk = 4;                                                  // tiptoe finish
+                if (dtm < 3.2) dk = (int)(dtm / 0.40) % 2;                      // moonwalk stride A / B, slow
+                else if (dtm < 4.4) dk = 2 + (int)((dtm - 3.2) / 0.30) % 2;     // spin frames
+                else dk = 4;                                                    // frozen tiptoe pose
                 img = faceLeft ? danceL[dk] : danceR[dk];
-                if (dk == 2 || dk == 3) rot = (float)(((dtm - 1.0) / 0.6) * 330.0);   // the spin: a twirl across the two spin frames
-                else if (dk == 4) bob = (float)(-Math.Abs(Math.Sin(danceT * 5.0)) * dh * 0.012);   // toe bounce
-                else bob = (float)(-Math.Abs(Math.Sin(dtm * 2.0 * Math.PI * 2.0)) * dh * 0.012);   // moonwalk bob
+                if (dk == 2 || dk == 3) rot = (float)(((dtm - 3.2) / 1.2) * 360.0);    // the spin: one full twirl across 1.2 s
+                else if (dk == 4) bob = (float)(-Math.Abs(Math.Sin((dtm - 4.4) * 4.0)) * dh * 0.008);   // tiny toe bounce
+                else bob = (float)(-Math.Abs(Math.Sin(dtm * Math.PI * 2.5)) * dh * 0.012);               // moonwalk bob
                 drawNotes = true;
             }
             else if (napping && sitting)

@@ -41,7 +41,7 @@ except ImportError:
     sys.exit(1)
 
 APP_NAME = "Catch Me If Iru Can"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(HERE, "sprites")
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".config", "iru", "config.json")
@@ -325,12 +325,12 @@ class AudioWatch:
                             if audible and bestr >= 0.30 and rit >= 0.55 and m >= 0.025 and sust >= 0.50:
                                 music = True
                                 last_music = now_t
-                            elif music and now_t - last_music > 2.5:
+                            elif music and now_t - last_music > 4.0:
                                 music = False
                             self.bpm = bpm
                             self.beat = best
                             self.sust = sust
-                    if music and time.monotonic() - last_music > 2.5:
+                    if music and time.monotonic() - last_music > 4.0:
                         music = False
                     self.level = level
                     self.music = music
@@ -789,12 +789,12 @@ class Iru(QWidget):
                     self.swipeCool = 1.0 + self.rnd.random() * 1.4
                 changed = True
             elif music_now and not self.grooming and not self.bellyUp and not self.sniffing and not self.stalking and self.stretching < 0:
-                # music is playing: the routine - moonwalk glide, spin, standing on toes (3.2 s loop)
+                # music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s loop, repeats while the music plays)
                 self.dancing = True
                 self.danceT += dt
-                if (self.danceT % 3.2) < 1.0:
+                if (self.danceT % 6.6) < 3.2:
                     # moonwalk: she glides BACKWARD, i.e. opposite to the way she faces
-                    gx = self.cx + (1.0 if self.dir < 0 else -1.0) * 48.0 * dt
+                    gx = self.cx + (1.0 if self.dir < 0 else -1.0) * 34.0 * dt
                     half = self.dw * 0.60
                     if vleft + half < gx < vright - half:
                         self.cx = gx
@@ -1048,21 +1048,21 @@ class Iru(QWidget):
             low = gi in (0, 3)
             bob = self.dh * 0.012 if low else -self.dh * 0.018
         elif self.dancing and self.sitting:
-            # 3.2 s routine: moonwalk (0-1.0 s) -> spin (1.0-1.6 s) -> standing on toes (1.6-3.2 s)
-            dtm = self.danceT % 3.2
-            if dtm < 1.0:
-                dk = int(dtm / 0.25) % 2
-            elif dtm < 1.6:
-                dk = 2 + int((dtm - 1.0) / 0.30) % 2
+            # 6.6 s loop: moonwalk (0-3.2 s, 8 slow strides) -> spin (3.2-4.4 s) -> frozen tiptoe (4.4-6.6 s)
+            dtm = self.danceT % 6.6
+            if dtm < 3.2:
+                dk = int(dtm / 0.40) % 2
+            elif dtm < 4.4:
+                dk = 2 + int((dtm - 3.2) / 0.30) % 2
             else:
                 dk = 4
             img = sp.dance_l[dk] if face_left else sp.dance_r[dk]
             if dk in (2, 3):
-                rot = ((dtm - 1.0) / 0.6) * 330.0                     # the spin: a twirl across the two spin frames
+                rot = ((dtm - 3.2) / 1.2) * 360.0                       # the spin: one full twirl across 1.2 s
             elif dk == 4:
-                bob = -abs(math.sin(self.danceT * 5.0)) * sp.dh * 0.012   # toe bounce
+                bob = -abs(math.sin((dtm - 4.4) * 4.0)) * sp.dh * 0.008   # tiny toe bounce
             else:
-                bob = -abs(math.sin(dtm * 2.0 * math.pi * 2.0)) * sp.dh * 0.012   # moonwalk bob
+                bob = -abs(math.sin(dtm * math.pi * 2.5)) * sp.dh * 0.012  # moonwalk bob
             draw_notes = True
         elif self.napping and self.sitting:
             img = sp.sleep_l if face_left else sp.sleep_r
