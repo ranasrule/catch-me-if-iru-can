@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Iru.exe (in-box csc, sprites + icon embedded)
+        shell: cmd
+        run: windows\build.bat
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iru-windows-x64
+          path: windows/Iru.exe
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: windows/Iru.exe
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check the Linux script compiles
+        run: python -m py_compile linux/iru.py linux/test_headless.py
+      - name: Assemble Linux tarball
+        run: tar czf Iru-linux.tar.gz -C linux iru.py sprites
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iru-linux
+          path: Iru-linux.tar.gz
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Iru-linux.tar.gz

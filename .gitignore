@@ -1,0 +1,8 @@
+# build outputs / local state
+*.exe
+*.dll
+__pycache__/
+*.pyc
+settings.json
+config.json
+.DS_Store

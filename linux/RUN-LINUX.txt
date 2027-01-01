@@ -1,0 +1,7 @@
+Catch Me If Iru Can - Linux
+
+1) pip install PySide6
+2) python3 iru.py
+
+Needs an X11/Xorg session (Wayland does not expose the global cursor to apps).
+Options: python3 iru.py --size 80 --speed 100 --nap 40 | --no-antics | --no-playful | --tray-off
