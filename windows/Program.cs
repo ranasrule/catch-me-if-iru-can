@@ -113,6 +113,7 @@ namespace CatChase
         public static float Beat;         // transient onset pulse 0..1 (fast attack, ~150 ms decay)
         public static float Db = -90f;
         public static float[] Bars = new float[24];
+        public static volatile float Flatness;      // spectral flatness 0..1 (music: tiny, speech/noise: high)
         public static int SampleRate = 48000;
         public static volatile float TickMs = 30f;   // measured spacing of the analysis ticks
 
@@ -296,7 +297,7 @@ namespace CatChase
             lastTickAt = DateTime.Now;
             if (DateTime.Now - lastSrcCheck > TimeSpan.FromSeconds(1)) { lastSrcCheck = DateTime.Now; UpdateSource(); }
             bool hasData = newFrames > 0;
-            if (DateTime.Now - lastLog > TimeSpan.FromSeconds(1)) { lastLog = DateTime.Now; Log("tick data=" + hasData + " newFrames=" + newFrames + " fill=" + fill + " db=" + Db.ToString("F1") + " lvl=" + Level.ToString("F2") + " flux=" + IruMusic.Flux.ToString("F2") + " beat=" + IruMusic.BeatScore.ToString("F2") + " bpm=" + IruMusic.Bpm + " rit=" + IruMusic.Rit.ToString("F2") + " sust=" + IruMusic.Sust.ToString("F2") + " music=" + IruMusic.Music + " src=" + IruAudio.Source + " apps=[" + IruAudio.LastApps + "]"); }
+            if (DateTime.Now - lastLog > TimeSpan.FromSeconds(1)) { lastLog = DateTime.Now; Log("tick data=" + hasData + " newFrames=" + newFrames + " fill=" + fill + " db=" + Db.ToString("F1") + " lvl=" + Level.ToString("F2") + " flux=" + IruMusic.Flux.ToString("F2") + " beat=" + IruMusic.BeatScore.ToString("F2") + " bpm=" + IruMusic.Bpm + " rit=" + IruMusic.Rit.ToString("F2") + " sust=" + IruMusic.Sust.ToString("F2") + " flat=" + IruMusic.Flat.ToString("F3") + " music=" + IruMusic.Music + " src=" + IruAudio.Source + " apps=[" + IruAudio.LastApps + "] fs=" + IruMusic.ctxFullscreen + " mapp=" + IruMusic.ctxMusicApp); }
             newFrames = 0;
             if (!Enabled) { Level = 0f; Db = -90f; IruMusic.OnAudio(0f, Bars, false); return; }
             int n = Math.Min(fill, ring.Length);
@@ -346,6 +347,16 @@ namespace CatChase
                 fftIm[i] = 0f;
             }
             Fft(fftRe, fftIm, n);
+            {
+                double sumLog = 0, sumP = 0; int cnt = 0;
+                for (int b = 1; b < 400 && b < n / 2; b++)
+                {
+                    double pw = fftRe[b] * fftRe[b] + fftIm[b] * fftIm[b];
+                    if (pw < 1e-14) pw = 1e-14;
+                    sumLog += Math.Log(pw); sumP += pw; cnt++;
+                }
+                Flatness = cnt > 0 ? (float)(Math.Exp(sumLog / cnt) / (sumP / cnt)) : 0f;
+            }
             int nb = Bars.Length;
             int fullBins = n / 2;
             for (int i = 0; i < nb; i++)
@@ -408,6 +419,7 @@ namespace CatChase
         public static volatile float Rit;      // rhythm regularity (peak-interval consistency 0..1)
         public static volatile float Sust;     // fraction of the last ~2.7 s that was loud
         public static volatile float Flux;
+        public static volatile float Flat;    // smoothed spectral flatness (tonality)
         public static volatile int Bpm;
 
         static readonly float[] env = new float[128];
@@ -432,6 +444,7 @@ namespace CatChase
             }
             for (int i = 0; i < bars.Length; i++) prevBars[i] = bars[i];
             Flux += (flux - Flux) * 0.4f;
+            Flat += (IruAudio.Flatness - Flat) * 0.10f;
             env[envPos] = flux; envPos = (envPos + 1) % env.Length; if (envFill < env.Length) envFill++;
             lvlHist[lvlPos] = audible ? level : 0f; lvlPos = (lvlPos + 1) % lvlHist.Length; if (lvlFill < lvlHist.Length) lvlFill++;
             ticks++;
@@ -494,11 +507,10 @@ namespace CatChase
             Rit += ((float)rit - Rit) * 0.5f;
             UpdateContext();
             string srcKind = IruAudio.Source;
-            bool musicNow = audible && best >= 0.26f && Rit >= 0.45f && m >= 0.020 && sust >= 0.35f;
+            bool musicNow = audible && sust >= 0.55f && best >= 0.22f && Flux >= 0.04f && Flat <= 0.040f;   // beat + continuous sound + TONAL spectrum (flatness: music is pure-toned, speech/noise is not)
             if (srcKind == "music") musicNow = audible;        // a music player is playing -> always music
             else if (srcKind == "video") musicNow = false;     // a video player -> never dance
-            if (ctxFullscreen) musicNow = false;               // a fullscreen video is playing -> no dancing
-            else if (!musicNow && audible && sust >= 0.35f && ctxMusicApp) musicNow = true;   // a music app is open in the background -> likely music
+            if (!musicNow && audible && sust >= 0.35f && ctxMusicApp && !ctxFullscreen) musicNow = true;   // a music app is open in the background -> likely music
             if (musicNow) { Music = true; lastMusic = DateTime.Now; }
             else Decay();
         }
@@ -513,7 +525,7 @@ namespace CatChase
         [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMon, ref MONINF mi);
         static readonly string[] MusicProcs = { "spotify", "Music.UI", "AppleMusic", "iTunes", "TIDAL", "Deezer", "foobar2000", "AIMP", "winamp", "MusicBee", "Groove", "audacious" };
         static DateTime lastCtx = DateTime.MinValue;
-        static bool ctxFullscreen, ctxMusicApp;
+        public static volatile bool ctxFullscreen, ctxMusicApp;
 
         static bool IsFullscreenForeground()
         {
@@ -683,6 +695,8 @@ namespace CatChase
         bool dancing = false; double danceT = 0;   // dancing to music
         float spinPivot = 0f;   // rotation centre for the one-toe spin (the toe, bottom of the sprite)
         float spinSqx = 1f;     // horizontal squeeze for the vertical-axis spin (|cos| of the turn)
+        bool spinActive = false;   // spinning now -> draw motion-blur ghosts
+        double spinTheta = 0;      // current angle of the spin (radians)
         bool bellyUp = false; double bellyT = 0;
         bool sniffing = false; double sniffT = 0;
         bool scratching = false; double scratchT = 0; float lastDist = 999f;
@@ -1543,6 +1557,7 @@ namespace CatChase
             bool drawZzz = false, drawHearts = false, drawNotes = false;
             spinPivot = 0f;
             spinSqx = 1f;
+            spinActive = false;
 
             if (!sitting && swipeT < 0)
             {
@@ -1632,6 +1647,8 @@ namespace CatChase
                     double cs = Math.Cos(th);
                     spinSqx = (float)Math.Max(0.10, Math.Abs(cs));
                     spinFlip = cs < 0;
+                    spinActive = true;
+                    spinTheta = th;
                     dk = 3;
                 }
                 else if (dtm < 6.4) dk = 4;                                     // frozen tiptoe pose
@@ -1675,6 +1692,25 @@ namespace CatChase
             float drawW = img.Width * sq, drawH = img.Height * sq;
             gBuf.TranslateTransform(W / 2f + ox, H / 2f + oy + bob + spinPivot);
             gBuf.RotateTransform((float)rot);
+            if (spinActive)
+            {
+                // motion smear: a few fainter copies at slightly earlier angles of the turn
+                for (int k = 3; k >= 1; k--)
+                {
+                    double tk = spinTheta - k * 0.28;
+                    float sk = (float)Math.Max(0.10, Math.Abs(Math.Cos(tk)));
+                    float gw = drawW * sk;
+                    float al = k == 1 ? 0.40f : (k == 2 ? 0.25f : 0.13f);
+                    using (ImageAttributes ia = new ImageAttributes())
+                    {
+                        ColorMatrix cm = new ColorMatrix();
+                        cm.Matrix33 = al;
+                        ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                        gBuf.DrawImage(img, new Rectangle((int)Math.Round(-gw / 2f), (int)Math.Round(-drawH / 2f - spinPivot), (int)Math.Round(gw), (int)Math.Round(drawH)),
+                                       0, 0, img.Width, img.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
+            }
             gBuf.DrawImage(img, -drawW * spinSqx / 2f, -drawH / 2f - spinPivot, drawW * spinSqx, drawH);
             gBuf.ResetTransform();
 

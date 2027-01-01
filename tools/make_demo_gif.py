@@ -235,8 +235,8 @@ def build_frames():
     sp = Sprites(CH)
     frames = []  # dict: img, cx, cy, cur(x,y), caption, pressed, zzz, hearts
 
-    def add(cat, cx, cy, cur, cap, pressed=False, zzz=None, hearts=None, notes=None):
-        frames.append(dict(cat=cat, cx=cx, cy=cy, cur=cur, cap=cap, pressed=pressed, zzz=zzz, hearts=hearts, notes=notes))
+    def add(cat, cx, cy, cur, cap, pressed=False, zzz=None, hearts=None, notes=None, smear=False):
+        frames.append(dict(cat=cat, cx=cx, cy=cy, cur=cur, cap=cap, pressed=pressed, zzz=zzz, hearts=hearts, notes=notes, smear=smear))
 
     # 1) chasing the cursor (side view, running left)
     cap = "chasing the cursor"
@@ -323,7 +323,7 @@ def build_frames():
         k = (i // 6) % 2
         add(sp.dance[k], restx - i * 2.0, resty, cur, cap, notes=(i / 24.0))
     for i, k in enumerate([2, 2, 2, 3, 3, 3]):
-        add(sp.dance[k], restx - 48, resty, cur, cap, notes=0.3 + i / 12.0)
+        add(sp.dance[k], restx - 48, resty, cur, cap, notes=0.3 + i / 12.0, smear=True)
     for i in range(8):
         add(sp.dance[4], restx - 48, resty, cur, cap, notes=0.6 + i / 16.0)
     for i in range(8):
@@ -334,7 +334,7 @@ def build_frames():
         k = (i // 6) % 2
         add(sp.dance_l[k], bx + i * 2.0, resty, cur, cap, notes=(i / 24.0))
     for i, k in enumerate([2, 2, 2, 3, 3, 3]):
-        add(sp.dance_l[k], bx + 48, resty, cur, cap, notes=0.3 + i / 12.0)
+        add(sp.dance_l[k], bx + 48, resty, cur, cap, notes=0.3 + i / 12.0, smear=True)
     for i in range(8):
         add(sp.dance_l[4], bx + 48, resty, cur, cap, notes=0.6 + i / 16.0)
     for i in range(8):
@@ -364,6 +364,13 @@ def main():
             d.ellipse((f["cx"] - sw / 2 - g, f["cy"] + cat.height * 0.44 - sh / 2 - g * 0.4,
                        f["cx"] + sw / 2 + g, f["cy"] + cat.height * 0.44 + sh / 2 + g * 0.5),
                       fill=(0, 0, 0, 30 - i * 9))
+        if f.get("smear"):
+            for k, (gs, ga) in enumerate([(0.86, 0.30), (0.70, 0.18), (0.55, 0.10)], start=1):
+                gw = max(4, int(cat.width * gs)); gh = cat.height
+                ghost = cat.resize((gw, gh), Image.LANCZOS)
+                al = ghost.split()[3].point(lambda v, a=ga: int(v * a))
+                ghost.putalpha(al)
+                im.alpha_composite(ghost, (int(f["cx"] - gw / 2 + (k * 12)), int(f["cy"] - gh / 2)))
         im.alpha_composite(cat, (int(f["cx"] - cat.width / 2), int(f["cy"] - cat.height / 2)))
         d = ImageDraw.Draw(im, "RGBA")
         if f["hearts"] is not None:

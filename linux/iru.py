@@ -41,7 +41,7 @@ except ImportError:
     sys.exit(1)
 
 APP_NAME = "Catch Me If Iru Can"
-VERSION = "1.2.0"
+VERSION = "1.2.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(HERE, "sprites")
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".config", "iru", "config.json")
@@ -241,6 +241,7 @@ class AudioWatch:
         best = 0.0
         rit = 0.0
         sust = 0.0
+        flat = 0.0
         music = False
         last_music = -99.0
         ticks = 0
@@ -294,6 +295,8 @@ class AudioWatch:
                     if audible and level > 0.006 and fill >= n_fft:
                         seg = ring[-n_fft:] * win
                         sp = np.abs(np.fft.rfft(seg)) / n_fft
+                        pp = (sp[1:400] ** 2) + 1e-14
+                        flat += ((math.exp(float(np.log(pp).mean())) / float(pp.mean())) - flat) * 0.10
                         for i in range(24):
                             ix = bidx[i]
                             mx = float(sp[ix].max()) if ix.size else 0.0
@@ -356,7 +359,7 @@ class AudioWatch:
                                 last_src = now_t
                                 src = self._check_source()
                                 self.source = src
-                            music_now = audible and bestr >= 0.26 and rit >= 0.45 and m >= 0.020 and sust >= 0.35
+                            music_now = audible and sust >= 0.55 and bestr >= 0.22 and flux >= 0.04 and flat <= 0.040
                             if src == "music":
                                 music_now = audible
                             elif src == "video":
@@ -369,6 +372,7 @@ class AudioWatch:
                             self.bpm = bpm
                             self.beat = best
                             self.sust = sust
+                            self.flat = flat
                     if music and time.monotonic() - last_music > 4.0:
                         music = False
                     self.level = level
@@ -586,6 +590,8 @@ class Iru(QWidget):
         self.danceT = 0.0
         self.spin_pivot = 0.0
         self.spin_sqx = 1.0
+        self.spin_active = False
+        self.spin_theta = 0.0
         self.sniffing = False
         self.sniffT = 0.0
         self.napping = False
@@ -1044,6 +1050,7 @@ class Iru(QWidget):
         draw_notes = False
         self.spin_pivot = 0.0
         self.spin_sqx = 1.0
+        self.spin_active = False
         img = None
 
         if not self.sitting and self.swipeT < 0:
@@ -1109,6 +1116,8 @@ class Iru(QWidget):
                 cs = math.cos(th)
                 self.spin_sqx = max(0.10, abs(cs))
                 spin_flip = cs < 0
+                self.spin_active = True
+                self.spin_theta = th
                 dk = 3
             elif dtm < 6.4:
                 dk = 4
@@ -1178,6 +1187,16 @@ class Iru(QWidget):
         p.rotate(rot)
         draw_w = img.width() * sq * self.spin_sqx
         draw_h = img.height() * sq
+        if self.spin_active:
+            # motion smear: a few fainter copies at slightly earlier angles of the turn
+            for k in (3, 2, 1):
+                tk = self.spin_theta - k * 0.28
+                sk = max(0.10, abs(math.cos(tk)))
+                gw = draw_w * sk
+                p.setOpacity(0.40 if k == 1 else (0.25 if k == 2 else 0.13))
+                p.drawPixmap(QRectF(-gw / 2.0, -draw_h / 2.0 - piv, gw, draw_h), img,
+                             QRectF(0, 0, img.width(), img.height()))
+            p.setOpacity(1.0)
         p.drawPixmap(QRectF(-draw_w / 2.0, -draw_h / 2.0 - piv, draw_w, draw_h), img,
                      QRectF(0, 0, img.width(), img.height()))
         p.restore()
