@@ -16,6 +16,56 @@ namespace CatChase
     // ===========================================================================
     //  Audio: WASAPI loopback capture + music-vs-movie classifier (drives dancing)
     // ===========================================================================
+    // ---- audio session interfaces: tells us WHICH app is making the sound ---------------
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2
+    {
+        [PreserveSig] int GetAudioSessionControl(IntPtr AudioSessionGuid, int StreamFlags, out IntPtr SessionControl);
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr AudioSessionGuid, int StreamFlags, out IntPtr AudioVolume);
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator SessionEnum);
+        [PreserveSig] int RegisterSessionNotification(IntPtr SessionNotification);
+        [PreserveSig] int UnregisterSessionNotification(IntPtr SessionNotification);
+        [PreserveSig] int RegisterDuckNotification(IntPtr sessionID, IntPtr duckNotification);
+        [PreserveSig] int UnregisterDuckNotification(IntPtr duckNotification);
+    }
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator
+    {
+        [PreserveSig] int GetCount(out int SessionCount);
+        [PreserveSig] int GetSession(int SessionIndex, out IAudioSessionControl SessionControl);
+    }
+    [ComImport, Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl
+    {
+        [PreserveSig] int GetState(out int pRetVal);
+        [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string Value, IntPtr EventContext);
+        [PreserveSig] int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string Value, IntPtr EventContext);
+        [PreserveSig] int GetGroupingParam(out Guid pRetVal);
+        [PreserveSig] int SetGroupingParam(ref Guid Override, IntPtr EventContext);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr NewNotifications);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr NewNotifications);
+    }
+    [ComImport, Guid("BF4482FE-C9D0-4A87-BCB6-D16AE0D4C2E1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2
+    {
+        [PreserveSig] int GetState(out int pRetVal);
+        [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string Value, IntPtr EventContext);
+        [PreserveSig] int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string Value, IntPtr EventContext);
+        [PreserveSig] int GetGroupingParam(out Guid pRetVal);
+        [PreserveSig] int SetGroupingParam(ref Guid Override, IntPtr EventContext);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr NewNotifications);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr NewNotifications);
+        [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        [PreserveSig] int GetProcessId(out int pRetVal);
+        [PreserveSig] int IsSystemSoundsSession();
+        [PreserveSig] int SetDuckingPreference(bool optOut);
+    }
+
     public static class IruAudio
     {
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
@@ -76,7 +126,7 @@ namespace CatChase
         static DateTime lastLog = DateTime.MinValue;
         static void Log(string s)
         {
-            try { File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audio.log"), DateTime.Now.ToString("HH:mm:ss.fff ") + s + "\r\n"); } catch { }
+            try { if (!File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug.flag"))) return; File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audio.log"), DateTime.Now.ToString("HH:mm:ss.fff ") + s + "\r\n"); } catch { }
         }
 
         public static void Start()
@@ -116,6 +166,7 @@ namespace CatChase
                 object co;
                 if (ac.GetService(ref cid, out co) != 0) return;
                 IAudioCaptureClient cap = (IAudioCaptureClient)co;
+                devKeep = dev;
                 int shr = ac.Start();
                 Log("start hr=" + shr);
                 if (shr != 0) return;
@@ -160,13 +211,92 @@ namespace CatChase
             catch (Exception ex) { Log("EX " + ex.GetType().Name + ": " + ex.Message); }
         }
 
+        static readonly string[] SrcMusicApps = { "spotify", "music.ui", "applemusic", "itunes", "tidal", "deezer", "foobar2000", "aimp", "winamp", "musicbee", "groove", "qqmusic", "cloudmusic", "kugou", "netease", "audacious", "xmplay", "ytmdesktop" };
+        static readonly string[] SrcVideoApps = { "vlc", "mpv", "mpc-hc", "mpc-be", "potplayer", "wmplayer", "video.ui", "mpvnet", "kmplayer", "gomplayer", "plex", "jellyfin" };
+        static IMMDevice devKeep;
+        static DateTime lastSrcCheck = DateTime.MinValue;
+
+        public static volatile string Source = "";   // "music" / "video" / "" (unknown -> the beat detector decides)
+        public static volatile string LastApps = "";  // names of the apps currently producing audio (diagnostics)
+
+        static DateTime lastDiag = DateTime.MinValue;
+        static void SourceDiag(string s)
+        {
+            if (DateTime.Now - lastDiag < TimeSpan.FromSeconds(5)) return;
+            lastDiag = DateTime.Now;
+            Log("src-diag: " + s);
+        }
+        static void UpdateSource()
+        {
+            try
+            {
+                if (devKeep == null) return;
+                Guid iidSM = typeof(IAudioSessionManager2).GUID;
+                object o;
+                int hr = devKeep.Activate(ref iidSM, 23, IntPtr.Zero, out o);
+                if (hr != 0 || o == null) { if ((DateTime.Now.DayOfYear % 1) == 0) { } SourceDiag("activate hr=0x" + hr.ToString("X8")); return; }
+                IAudioSessionManager2 sm = (IAudioSessionManager2)o;
+                IAudioSessionEnumerator se;
+                hr = sm.GetSessionEnumerator(out se);
+                if (hr != 0 || se == null) { SourceDiag("GetSessionEnumerator hr=0x" + hr.ToString("X8")); return; }
+                int cnt;
+                hr = se.GetCount(out cnt);
+                if (cnt <= 0) { SourceDiag("count=" + cnt + " hr=0x" + hr.ToString("X8")); return; }
+                bool mus = false, vid = false;
+                string names = "";
+                for (int i = 0; i < cnt; i++)
+                {
+                    IAudioSessionControl c;
+                    if (se.GetSession(i, out c) != 0 || c == null) continue;
+                    int st;
+                    c.GetState(out st);
+                    if (st != 1) continue;                       // 1 = AUDIO_SESSION_STATE_ACTIVE
+                    int pid = 0;
+                    IntPtr punk = IntPtr.Zero, p2 = IntPtr.Zero;
+                    try
+                    {
+                        punk = Marshal.GetIUnknownForObject(c);
+                        Guid gTest = typeof(IAudioSessionControl).GUID;
+                        IntPtr pTest;
+                        int thr = Marshal.QueryInterface(punk, ref gTest, out pTest);
+                        if (pTest != IntPtr.Zero) Marshal.Release(pTest);
+                        Guid g2 = new Guid("BF4482FE-C9D0-4A87-BCB6-D16AE0D4C2E1");
+                        int qhr = Marshal.QueryInterface(punk, ref g2, out p2);
+                        SourceDiag("QI control=0x" + thr.ToString("X8") + " control2=0x" + qhr.ToString("X8"));
+                        if (qhr == 0 && p2 != IntPtr.Zero)
+                        {
+                            IAudioSessionControl2 c2 = (IAudioSessionControl2)Marshal.GetObjectForIUnknown(p2);
+                            c2.GetProcessId(out pid);
+                        }
+                    }
+                    catch (Exception pex) { SourceDiag("PI EX " + pex.GetType().Name); pid = 0; }
+                    finally { if (p2 != IntPtr.Zero) Marshal.Release(p2); if (punk != IntPtr.Zero) Marshal.Release(punk); }
+                    if (pid <= 0) continue;
+                    if (pid <= 0) continue;
+                    string nm = "";
+                    try { nm = Process.GetProcessById(pid).ProcessName.ToLowerInvariant(); } catch { }
+                    SourceDiag("session pid=" + pid + " name=" + nm + " state=" + st);
+                    if (nm.Length == 0) continue;
+                    names += nm + " ";
+                    foreach (string m in SrcMusicApps) if (nm.Contains(m)) mus = true;
+                    foreach (string v in SrcVideoApps) if (nm.Contains(v)) vid = true;
+                }
+                string nowSrc = mus ? "music" : (vid ? "video" : "");
+                if (nowSrc != Source || names.Length > 0) { LastApps = names.Trim(); }
+                if (nowSrc != Source) { Source = nowSrc; Log("source app -> " + (Source == "" ? "(unknown, beat detector decides)" : Source) + "  [" + names.Trim() + "]"); }
+                SourceDiag("ok names=[" + names.Trim() + "] -> " + nowSrc);
+            }
+            catch (Exception ex) { SourceDiag("EX " + ex.GetType().Name + ": " + ex.Message); }
+        }
+
         static DateTime lastTickAt;
         static void Tick()
         {
             if (lastTickAt != default(DateTime)) { float ms = (float)(DateTime.Now - lastTickAt).TotalMilliseconds; if (ms > 5f && ms < 200f) TickMs += (ms - TickMs) * 0.1f; }
             lastTickAt = DateTime.Now;
+            if (DateTime.Now - lastSrcCheck > TimeSpan.FromSeconds(1)) { lastSrcCheck = DateTime.Now; UpdateSource(); }
             bool hasData = newFrames > 0;
-            if (DateTime.Now - lastLog > TimeSpan.FromSeconds(1)) { lastLog = DateTime.Now; Log("tick data=" + hasData + " newFrames=" + newFrames + " fill=" + fill + " db=" + Db.ToString("F1") + " lvl=" + Level.ToString("F2") + " flux=" + IruMusic.Flux.ToString("F2") + " beat=" + IruMusic.BeatScore.ToString("F2") + " bpm=" + IruMusic.Bpm + " rit=" + IruMusic.Rit.ToString("F2") + " sust=" + IruMusic.Sust.ToString("F2") + " music=" + IruMusic.Music); }
+            if (DateTime.Now - lastLog > TimeSpan.FromSeconds(1)) { lastLog = DateTime.Now; Log("tick data=" + hasData + " newFrames=" + newFrames + " fill=" + fill + " db=" + Db.ToString("F1") + " lvl=" + Level.ToString("F2") + " flux=" + IruMusic.Flux.ToString("F2") + " beat=" + IruMusic.BeatScore.ToString("F2") + " bpm=" + IruMusic.Bpm + " rit=" + IruMusic.Rit.ToString("F2") + " sust=" + IruMusic.Sust.ToString("F2") + " music=" + IruMusic.Music + " src=" + IruAudio.Source + " apps=[" + IruAudio.LastApps + "]"); }
             newFrames = 0;
             if (!Enabled) { Level = 0f; Db = -90f; IruMusic.OnAudio(0f, Bars, false); return; }
             int n = Math.Min(fill, ring.Length);
@@ -362,9 +492,70 @@ namespace CatChase
                 rit = Math.Max(0, 1.0 - cv / 0.28);
             }
             Rit += ((float)rit - Rit) * 0.5f;
-            bool musicNow = audible && best >= 0.30f && Rit >= 0.55f && m >= 0.025 && sust >= 0.50f;
+            UpdateContext();
+            string srcKind = IruAudio.Source;
+            bool musicNow = audible && best >= 0.26f && Rit >= 0.45f && m >= 0.020 && sust >= 0.35f;
+            if (srcKind == "music") musicNow = audible;        // a music player is playing -> always music
+            else if (srcKind == "video") musicNow = false;     // a video player -> never dance
+            if (ctxFullscreen) musicNow = false;               // a fullscreen video is playing -> no dancing
+            else if (!musicNow && audible && sust >= 0.35f && ctxMusicApp) musicNow = true;   // a music app is open in the background -> likely music
             if (musicNow) { Music = true; lastMusic = DateTime.Now; }
             else Decay();
+        }
+
+
+        // ---- cheap context checks: fullscreen video -> never dance; a music app running -> more likely music ----
+        [StructLayout(LayoutKind.Sequential)] struct RECTS { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct MONINF { public int cbSize; public RECTS rcMonitor, rcWork; public int dwFlags; }
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECTS r);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hWnd, int flags);
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMon, ref MONINF mi);
+        static readonly string[] MusicProcs = { "spotify", "Music.UI", "AppleMusic", "iTunes", "TIDAL", "Deezer", "foobar2000", "AIMP", "winamp", "MusicBee", "Groove", "audacious" };
+        static DateTime lastCtx = DateTime.MinValue;
+        static bool ctxFullscreen, ctxMusicApp;
+
+        static bool IsFullscreenForeground()
+        {
+            try
+            {
+                IntPtr h = GetForegroundWindow();
+                if (h == IntPtr.Zero) return false;
+                RECTS r;
+                if (!GetWindowRect(h, out r)) return false;
+                IntPtr mon = MonitorFromWindow(h, 2);
+                if (mon == IntPtr.Zero) return false;
+                MONINF mi = new MONINF();
+                mi.cbSize = Marshal.SizeOf(typeof(MONINF));
+                if (!GetMonitorInfo(mon, ref mi)) return false;
+                return r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top && r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
+            }
+            catch { return false; }
+        }
+        static bool MusicAppRunning()
+        {
+            try
+            {
+                Process[] ps = Process.GetProcesses();
+                foreach (Process p in ps)
+                {
+                    try
+                    {
+                        string n = p.ProcessName;
+                        foreach (string m in MusicProcs) if (string.Equals(n, m, StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return false;
+        }
+        static void UpdateContext()
+        {
+            if (DateTime.Now - lastCtx < TimeSpan.FromSeconds(1)) return;
+            lastCtx = DateTime.Now;
+            ctxFullscreen = IsFullscreenForeground();
+            ctxMusicApp = MusicAppRunning();
         }
 
         static void Decay()
@@ -462,7 +653,7 @@ namespace CatChase
         Image[] sniffR = new Image[4], sniffL = new Image[4];
         Image[] scratchR = new Image[4];   // standing up, facing the screen, scratching
         Image[] stretchR = new Image[4], stretchL = new Image[4];
-        Image[] danceR = new Image[5], danceL = new Image[5];   // moonwalk, spin, tiptoe
+        Image[] danceR = new Image[6], danceL = new Image[6];   // moonwalk, spin, tiptoe, anti-gravity lean
         Image[] top = new Image[4];   // top-down view, nose pointing up the image
         static readonly int[] runOrder = { 0, 3, 1, 2 };    // extended -> landing -> gathered -> push-off
         static readonly int[] groomOrder = { 1, 2, 0, 3 };  // head-up -> tongue out -> contact -> lick
@@ -490,6 +681,8 @@ namespace CatChase
         bool stalking = false; double stalkT = 0, stalkClock = 0, stalkCool = 0;
         bool napping = false; double napAnim = 0; double napCool = 0;
         bool dancing = false; double danceT = 0;   // dancing to music
+        float spinPivot = 0f;   // rotation centre for the one-toe spin (the toe, bottom of the sprite)
+        float spinSqx = 1f;     // horizontal squeeze for the vertical-axis spin (|cos| of the turn)
         bool bellyUp = false; double bellyT = 0;
         bool sniffing = false; double sniffT = 0;
         bool scratching = false; double scratchT = 0; float lastDist = 999f;
@@ -756,8 +949,8 @@ namespace CatChase
                 stretchR[i] = ScaleImg(src, (int)Math.Round(src.Width * (double)sth / src.Height), sth);
                 stretchL[i] = Mirror(stretchR[i]);
             }
-            Image[] rawDance = { LoadSprite("cat_dance.png"), LoadSprite("cat_dance2.png"), LoadSprite("cat_dance3.png"), LoadSprite("cat_dance4.png"), LoadSprite("cat_dance5.png") };
-            for (int i = 0; i < 5; i++)
+            Image[] rawDance = { LoadSprite("cat_dance.png"), LoadSprite("cat_dance2.png"), LoadSprite("cat_dance3.png"), LoadSprite("cat_dance4.png"), LoadSprite("cat_dance5.png"), LoadSprite("cat_dance6.png") };
+            for (int i = 0; i < 6; i++)
             {
                 Image src = rawDance[i];
                 if (src == null) src = s0;
@@ -1034,7 +1227,7 @@ namespace CatChase
                     File.WriteAllText(Path.Combine(exeDir, "debug.txt"), string.Format(
                         "t={0:F1} cur={1},{2} vs={3},{4},{5},{6} c={7:F0},{8:F0} loc={9},{10} sit={11} dir={12} W={13} H={14} dh={15} scrW={16}",
                         now, Cursor.Position.X, Cursor.Position.Y, vs0.Left, vs0.Top, vs0.Right, vs0.Bottom, cx, cy, Left, Top, sitting, dir, W, H, dh,
-                        Screen.PrimaryScreen.Bounds.Width) + string.Format(" | lvl={0:F2} flux={1:F2} beat={2:F2} bpm={3} music={4} dance={5}", IruAudio.Level, IruMusic.Flux, IruMusic.BeatScore, IruMusic.Bpm, IruMusic.Music, dancing));
+                        Screen.PrimaryScreen.Bounds.Width) + string.Format(" | lvl={0:F2} flux={1:F2} beat={2:F2} bpm={3} music={4} dance={5} dT={6:F1}", IruAudio.Level, IruMusic.Flux, IruMusic.BeatScore, IruMusic.Bpm, IruMusic.Music, dancing, danceT));
                 } catch { }
             }
             if (S.paused) return;
@@ -1120,12 +1313,12 @@ namespace CatChase
                 }
                 else if (musicNow && !grooming && !bellyUp && !sniffing && !stalking && stretching < 0)
                 {
-                    // music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s),
+                    // music is playing: moonwalk glide, one-toe spin, frozen tiptoe, anti-gravity lean (8.4 s),
                     // then the direction flips and she moonwalks back the other way - forever while music plays
                     dancing = true;
                     danceT += dt;
-                    double dtm0 = danceT % 6.6;
-                    int loopNo = (int)(danceT / 6.6);
+                    double dtm0 = danceT % 8.4;
+                    int loopNo = (int)(danceT / 8.4);
                     dir = (loopNo % 2 == 0) ? 1 : -1;   // every loop she turns around
                     if (dtm0 < 3.2)
                     {
@@ -1348,6 +1541,8 @@ namespace CatChase
             float sq = 1f;
             double rot = 0;      // degrees, clockwise positive
             bool drawZzz = false, drawHearts = false, drawNotes = false;
+            spinPivot = 0f;
+            spinSqx = 1f;
 
             if (!sitting && swipeT < 0)
             {
@@ -1422,15 +1617,29 @@ namespace CatChase
             }
             else if (dancing && sitting)
             {
-                // routine on a 6.6 s loop: moonwalk (0-3.2 s, 8 slow strides) -> spin (3.2-4.4 s) -> frozen tiptoe (4.4-6.6 s)
-                double dtm = danceT % 6.6;
+                // routine on an 8.4 s loop: moonwalk (0-3.2 s, 8 slow strides) -> one-toe spin (3.2-4.4 s)
+                // -> frozen tiptoe (4.4-6.4 s) -> anti-gravity lean (6.4-8.4 s)
+                double dtm = danceT % 8.4;
                 int dk;
+                bool spinFlip = false;
                 if (dtm < 3.2) dk = (int)(dtm / 0.40) % 2;                      // moonwalk stride A / B, slow
-                else if (dtm < 4.4) dk = 2 + (int)((dtm - 3.2) / 0.30) % 2;     // spin frames
-                else dk = 4;                                                    // frozen tiptoe pose
-                img = faceLeft ? danceL[dk] : danceR[dk];
-                if (dk == 2 || dk == 3) rot = (float)(((dtm - 3.2) / 1.2) * 360.0);    // the spin: one full twirl across 1.2 s
+                else if (dtm < 4.4)
+                {
+                    // Tasmanian-devil spin IN PLACE on one toe: she turns round the vertical axis fast (2.5 rev/s).
+                    // A flat sprite cannot really turn its back, so the body squeezes edge-on (width = |cos|)
+                    // and pops out mirrored - the classic cartoon turntable spin: upright, on the same toe, like a top
+                    double th = (dtm - 3.2) * 2.0 * Math.PI * 2.5;
+                    double cs = Math.Cos(th);
+                    spinSqx = (float)Math.Max(0.10, Math.Abs(cs));
+                    spinFlip = cs < 0;
+                    dk = 3;
+                }
+                else if (dtm < 6.4) dk = 4;                                     // frozen tiptoe pose
+                else dk = 5;                                                    // anti-gravity lean
+                img = (faceLeft != spinFlip) ? danceL[dk] : danceR[dk];
+                if (dtm >= 3.2 && dtm < 4.4) { rot = 0; bob = 0; }            // spin: stays on the toe, no lift, no tilt
                 else if (dk == 4) bob = (float)(-Math.Abs(Math.Sin((dtm - 4.4) * 4.0)) * dh * 0.008);   // tiny toe bounce
+                else if (dk == 5) bob = (float)(Math.Sin((dtm - 6.4) * 3.2) * dh * 0.004);              // lean, trembling
                 else bob = (float)(-Math.Abs(Math.Sin(dtm * Math.PI * 2.5)) * dh * 0.012);               // moonwalk bob
                 drawNotes = true;
             }
@@ -1464,9 +1673,9 @@ namespace CatChase
 
             // sprite drawn centred on the cat's centre, rotated so the face points at the cursor
             float drawW = img.Width * sq, drawH = img.Height * sq;
-            gBuf.TranslateTransform(W / 2f + ox, H / 2f + oy + bob);
+            gBuf.TranslateTransform(W / 2f + ox, H / 2f + oy + bob + spinPivot);
             gBuf.RotateTransform((float)rot);
-            gBuf.DrawImage(img, -drawW / 2f, -drawH / 2f, drawW, drawH);
+            gBuf.DrawImage(img, -drawW * spinSqx / 2f, -drawH / 2f - spinPivot, drawW * spinSqx, drawH);
             gBuf.ResetTransform();
 
             if (drawZzz) DrawZzz();

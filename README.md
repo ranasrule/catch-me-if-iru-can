@@ -29,10 +29,12 @@ Windows and Linux · free & open source (MIT) · no account, no telemetry, no in
 - **Dances when music plays** 🎩 — she listens to the PC's own playback audio, works out whether
   it is music (a steady beat) or just a movie / dialog / explosions (no beat, lots of gaps), and
   only dances to music: a Michael Jackson routine with a tiny fedora and one white glove —
-  a long, slow **moonwalk** (8 strides sliding backwards), then a **full spinning twirl on her toes**,
-  then the **frozen tip-toe pose** (white gloved paw on the fedora brim) — then she **turns around
-  and moonwalks back the other way**, over and over for as long as the music plays, while little
-  ♪ notes float up. Silent for films. Turn it off in
+  a long, slow **moonwalk** (8 strides sliding backwards), then a **spin in place balanced on one
+  toe** (a pirouette on a single toe), then the **frozen tip-toe pose** from *Billie Jean*
+  (leaning forward, head bowed, gloved paw on the fedora brim), then the **anti-gravity lean**
+  from *Smooth Criminal* (feet flat, whole body tilted forward like a plank) — then she **turns
+  around and moonwalks back the other way**, over and over for as long as the music plays, while
+  little ♪ notes float up. Silent for films. Turn it off in
   Settings (no audio capture then).
 - Hover over her and she purrs (little hearts).
 - Lives in the **system tray**: size, speed, nap delay, playful swipes, antics, start with

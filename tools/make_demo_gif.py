@@ -71,7 +71,7 @@ class Sprites:
         self.scratch = [_fit(_load(n), ch) for n in
                         ("cat_scratch.png", "cat_scratch2.png", "cat_scratch3.png", "cat_scratch4.png")]
         self.dance = [_fit(_load(n), ch) for n in
-                      ("cat_dance.png", "cat_dance2.png", "cat_dance3.png", "cat_dance4.png", "cat_dance5.png")]
+                      ("cat_dance.png", "cat_dance2.png", "cat_dance3.png", "cat_dance4.png", "cat_dance5.png", "cat_dance6.png")]
         self.dance_l = [p.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for p in self.dance]
 
 
@@ -326,6 +326,8 @@ def build_frames():
         add(sp.dance[k], restx - 48, resty, cur, cap, notes=0.3 + i / 12.0)
     for i in range(8):
         add(sp.dance[4], restx - 48, resty, cur, cap, notes=0.6 + i / 16.0)
+    for i in range(8):
+        add(sp.dance[5], restx - 48, resty, cur, cap, notes=0.7 + i / 16.0)
     # loop 2: turns around (mirrored) and moonwalks gliding to the RIGHT
     bx = restx - 48
     for i in range(24):
@@ -335,6 +337,8 @@ def build_frames():
         add(sp.dance_l[k], bx + 48, resty, cur, cap, notes=0.3 + i / 12.0)
     for i in range(8):
         add(sp.dance_l[4], bx + 48, resty, cur, cap, notes=0.6 + i / 16.0)
+    for i in range(8):
+        add(sp.dance_l[5], bx + 48, resty, cur, cap, notes=0.7 + i / 16.0)
 
     cap = "…and back to sitting by your cursor"
     cur = (680, 326)

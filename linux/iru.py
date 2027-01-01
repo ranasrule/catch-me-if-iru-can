@@ -41,7 +41,7 @@ except ImportError:
     sys.exit(1)
 
 APP_NAME = "Catch Me If Iru Can"
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(HERE, "sprites")
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".config", "iru", "config.json")
@@ -148,6 +148,7 @@ class AudioWatch:
         self.rit = 0.0
         self.sust = 0.0
         self.bpm = 0
+        self.source = ""      # "music" / "video" / "" (from MPRIS via playerctl)
         self.ready = False
         self._np = None
         try:
@@ -188,6 +189,33 @@ class AudioWatch:
                 pass
         return None
 
+    @staticmethod
+    def _check_source():
+        """Ask MPRIS (playerctl) which player is playing: a music player / a video player / unknown."""
+        try:
+            players = subprocess.run(["playerctl", "-l"], capture_output=True, text=True, timeout=1.5).stdout.split()
+        except Exception:
+            return ""
+        for pl in players:
+            try:
+                st = subprocess.run(["playerctl", "-p", pl, "status"], capture_output=True, text=True, timeout=1.5).stdout.strip()
+            except Exception:
+                continue
+            if st != "Playing":
+                continue
+            name = pl.split(".")[0].lower()
+            if name in ("spotify", "rhythmbox", "lollypop", "clementine", "strawberry", "elisa", "audacious", "amberol", "tauon", "quodlibet"):
+                return "music"
+            if name in ("vlc", "mpv", "celluloid", "totem", "smplayer", "dragonplayer"):
+                return "video"
+            try:
+                artist = subprocess.run(["playerctl", "-p", pl, "metadata", "xesam:artist"], capture_output=True, text=True, timeout=1.5).stdout.strip()
+            except Exception:
+                artist = ""
+            if artist:
+                return "music"
+        return ""
+
     def _run(self):
         np = self._np
         rate = 48000
@@ -216,6 +244,8 @@ class AudioWatch:
         music = False
         last_music = -99.0
         ticks = 0
+        src = ""
+        last_src = -99.0
         acc = np.zeros(0, dtype=np.float32)
         try:
             while True:
@@ -322,7 +352,16 @@ class AudioWatch:
                                     rv = max(0.0, 1.0 - cv / 0.28)
                                 rit += (rv - rit) * 0.5
                             now_t = time.monotonic()
-                            if audible and bestr >= 0.30 and rit >= 0.55 and m >= 0.025 and sust >= 0.50:
+                            if now_t - last_src > 2.0:
+                                last_src = now_t
+                                src = self._check_source()
+                                self.source = src
+                            music_now = audible and bestr >= 0.26 and rit >= 0.45 and m >= 0.020 and sust >= 0.35
+                            if src == "music":
+                                music_now = audible
+                            elif src == "video":
+                                music_now = False
+                            if music_now:
                                 music = True
                                 last_music = now_t
                             elif music and now_t - last_music > 4.0:
@@ -467,7 +506,7 @@ class Sprites:
             self.stretch_l.append(_mirror(p))
 
         dn = [_load("cat_dance.png"), _load("cat_dance2.png"), _load("cat_dance3.png"),
-              _load("cat_dance4.png"), _load("cat_dance5.png")]
+              _load("cat_dance4.png"), _load("cat_dance5.png"), _load("cat_dance6.png")]
         self.dance_r = []
         self.dance_l = []
         for src in dn:
@@ -545,6 +584,8 @@ class Iru(QWidget):
         self.swipeCool = 0.0
         self.dancing = False
         self.danceT = 0.0
+        self.spin_pivot = 0.0
+        self.spin_sqx = 1.0
         self.sniffing = False
         self.sniffT = 0.0
         self.napping = False
@@ -789,12 +830,12 @@ class Iru(QWidget):
                     self.swipeCool = 1.0 + self.rnd.random() * 1.4
                 changed = True
             elif music_now and not self.grooming and not self.bellyUp and not self.sniffing and not self.stalking and self.stretching < 0:
-                # music is playing: the routine - moonwalk glide, spin, frozen tiptoe (6.6 s),
+                # music is playing: moonwalk glide, one-toe spin, frozen tiptoe, anti-gravity lean (8.4 s),
                 # then the direction flips and she moonwalks back the other way - forever while music plays
                 self.dancing = True
                 self.danceT += dt
-                loop_pos = self.danceT % 6.6
-                loop_no = int(self.danceT / 6.6)
+                loop_pos = self.danceT % 8.4
+                loop_no = int(self.danceT / 8.4)
                 self.dir = 1 if loop_no % 2 == 0 else -1     # every loop she turns around
                 if loop_pos < 3.2:
                     # moonwalk: she glides BACKWARD, i.e. opposite to the way she faces
@@ -1001,6 +1042,8 @@ class Iru(QWidget):
         draw_zzz = False
         draw_hearts = False
         draw_notes = False
+        self.spin_pivot = 0.0
+        self.spin_sqx = 1.0
         img = None
 
         if not self.sitting and self.swipeT < 0:
@@ -1052,19 +1095,36 @@ class Iru(QWidget):
             low = gi in (0, 3)
             bob = self.dh * 0.012 if low else -self.dh * 0.018
         elif self.dancing and self.sitting:
-            # 6.6 s loop: moonwalk (0-3.2 s, 8 slow strides) -> spin (3.2-4.4 s) -> frozen tiptoe (4.4-6.6 s)
-            dtm = self.danceT % 6.6
+            # 8.4 s loop: moonwalk (0-3.2 s, 8 slow strides) -> one-toe spin (3.2-4.4 s)
+            # -> frozen tiptoe (4.4-6.4 s) -> anti-gravity lean (6.4-8.4 s)
+            dtm = self.danceT % 8.4
+            spin_flip = False
             if dtm < 3.2:
                 dk = int(dtm / 0.40) % 2
             elif dtm < 4.4:
-                dk = 2 + int((dtm - 3.2) / 0.30) % 2
-            else:
+                # Tasmanian-devil spin IN PLACE on one toe: fast turn round the vertical axis (2.5 rev/s).
+                # A flat sprite cannot really turn its back, so the body squeezes edge-on (width = |cos|)
+                # and pops out mirrored - the classic cartoon turntable spin: upright, on the same toe
+                th = (dtm - 3.2) * 2.0 * math.pi * 2.5
+                cs = math.cos(th)
+                self.spin_sqx = max(0.10, abs(cs))
+                spin_flip = cs < 0
+                dk = 3
+            elif dtm < 6.4:
                 dk = 4
-            img = sp.dance_l[dk] if face_left else sp.dance_r[dk]
-            if dk in (2, 3):
-                rot = ((dtm - 3.2) / 1.2) * 360.0                       # the spin: one full twirl across 1.2 s
+            else:
+                dk = 5
+            if (face_left != spin_flip):
+                img = sp.dance_l[dk]
+            else:
+                img = sp.dance_r[dk]
+            if 3.2 <= dtm < 4.4:
+                rot = 0.0                                                # spin: stays on the toe, no lift, no tilt
+                bob = 0.0
             elif dk == 4:
                 bob = -abs(math.sin((dtm - 4.4) * 4.0)) * sp.dh * 0.008   # tiny toe bounce
+            elif dk == 5:
+                bob = math.sin((dtm - 6.4) * 3.2) * sp.dh * 0.004         # lean, trembling
             else:
                 bob = -abs(math.sin(dtm * math.pi * 2.5)) * sp.dh * 0.012  # moonwalk bob
             draw_notes = True
@@ -1113,11 +1173,12 @@ class Iru(QWidget):
 
         # sprite, rotated so she faces the cursor
         p.save()
-        p.translate(W / 2.0 + ox, H / 2.0 + oy + bob)
+        piv = self.spin_pivot
+        p.translate(W / 2.0 + ox, H / 2.0 + oy + bob + piv)
         p.rotate(rot)
-        draw_w = img.width() * sq
+        draw_w = img.width() * sq * self.spin_sqx
         draw_h = img.height() * sq
-        p.drawPixmap(QRectF(-draw_w / 2.0, -draw_h / 2.0, draw_w, draw_h), img,
+        p.drawPixmap(QRectF(-draw_w / 2.0, -draw_h / 2.0 - piv, draw_w, draw_h), img,
                      QRectF(0, 0, img.width(), img.height()))
         p.restore()
 
