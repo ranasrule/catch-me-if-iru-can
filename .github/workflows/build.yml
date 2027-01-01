@@ -6,6 +6,9 @@ on:
     tags: [ 'v*' ]
   pull_request:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -14,16 +17,23 @@ jobs:
       - name: Build Iru.exe (in-box csc, sprites + icon embedded)
         shell: cmd
         run: windows\build.bat
+      - name: Package the release zip
+        shell: pwsh
+        run: |
+          Copy-Item windows\Iru.exe Iru.exe
+          Set-Content -Path README.txt -Value "Catch Me If Iru Can (Windows)`r`n`r`nRun Iru.exe. Single file, no install. SmartScreen: More info -> Run anyway.`r`nRight-click the tray icon for Settings."
+          Compress-Archive -Path Iru.exe, README.txt -DestinationPath Iru-windows-x64.zip -Force
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Iru-windows-x64
-          path: windows/Iru.exe
+          path: Iru-windows-x64.zip
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: windows/Iru.exe
+          files: Iru-windows-x64.zip
+          overwrite_files: true
   linux:
     runs-on: ubuntu-latest
     steps:
@@ -33,15 +43,16 @@ jobs:
           python-version: '3.12'
       - name: Check the Linux script compiles
         run: python -m py_compile linux/iru.py linux/test_headless.py
-      - name: Assemble Linux tarball
-        run: tar czf Iru-linux.tar.gz -C linux iru.py sprites
+      - name: Assemble the Linux tarball
+        run: tar czf "Iru-linux-${{ github.ref_name }}.tar.gz" -C linux iru.py sprites requirements.txt RUN-LINUX.txt
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Iru-linux
-          path: Iru-linux.tar.gz
+          path: Iru-linux-*.tar.gz
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: Iru-linux.tar.gz
+          files: Iru-linux-${{ github.ref_name }}.tar.gz
+          overwrite_files: true
