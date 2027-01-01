@@ -94,4 +94,25 @@ pet.x11.down = False
 run(1.0)
 print("after release: scratching=", pet.scratching, "sitting=", pet.sitting)
 
+# 4. dancing (fake audio: music playing, beat detected)
+class _FakeAudio:
+    music = True
+    level = 0.8
+
+pet.audio = _FakeAudio()
+cur[0], cur[1] = 900, 700
+run(2.6)
+print("after music start: sitting=", pet.sitting, "dancing=", pet.dancing, "danceT=", round(pet.danceT, 2), "notes=", pet.paint_state.get("notes"))
+grab("08_dance_moonwalk")
+run(0.9)
+print("later: dancing=", pet.dancing, "danceT=", round(pet.danceT, 2))
+grab("09_dance_spin")
+run(0.9)
+grab("10_dance_tiptoe")
+class _StillAudio:
+    music = False
+    level = 0.0
+pet.audio = _StillAudio()
+run(0.3)
+print("after music stop: dancing=", pet.dancing)
 print("OK - test finished")

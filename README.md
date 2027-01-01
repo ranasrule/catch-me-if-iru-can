@@ -26,6 +26,11 @@ Windows and Linux · free & open source (MIT) · no account, no telemetry, no in
   **stalks** a still cursor and pounces, or curls up and **naps with Zzz** after a while.
 - Hold the **left mouse button** (drag / select text) and she **stands up and scratches the
   screen** with you, raking her paws like she is scratching at a glass door.
+- **Dances when music plays** 🎩 — she listens to the PC's own playback audio, works out whether
+  it is music (a steady beat) or just a movie / dialog / explosions (no beat, lots of gaps), and
+  only dances to music: a Michael Jackson routine with a tiny fedora and one white glove —
+  **moonwalk glide backwards → spin → stands tall on her toes** — while little ♪ notes float up.
+  Silent for films. Turn it off in Settings (no audio capture then).
 - Hover over her and she purrs (little hearts).
 - Lives in the **system tray**: size, speed, nap delay, playful swipes, antics, start with
   Windows. Double-click the exe again does nothing — she is a single-instance pet.
@@ -51,15 +56,19 @@ writes `HKCU\...\Run\Iru`. Her default height is 80 px — change it in Settings
 ```bash
 tar xzf Iru-linux-v1.0.0.tar.gz      # or git clone this repo and use linux/
 cd linux
-pip install PySide6                  # once (or: sudo apt install python3-pyside6)
+pip install PySide6 numpy            # once (or: sudo apt install python3-pyside6 python3-numpy)
 python3 iru.py
 ```
+
+Dancing on Linux listens to the playback monitor through `parec` (shipped with PulseAudio and
+PipeWire, `pulseaudio-utils` package) and needs `numpy`; if either is missing everything else
+still works, she just doesn't dance (`--no-dance` turns it off explicitly).
 
 - **X11 session required.** Wayland does not let normal apps read the global pointer position,
   so on a Wayland/KDE/GNOME-Wayland session she cannot see where your cursor is. Log into an
   Xorg/X11 session (KDE and GNOME both offer one on the login screen) and she works.
 - Options: `python3 iru.py --size 80 --speed 100 --nap 40`, `--no-antics`, `--no-playful`,
-  `--tray-off`, `--version`.
+  `--no-dance`, `--tray-off`, `--version`.
 - Tray icon: **Pause / Resume**, **Size** (Small / Normal / Large / Huge), **Quit**.
 - She needs the `sprites/` folder next to `iru.py`.
 
@@ -76,6 +85,7 @@ python3 iru.py
 | **Nap after** | seconds of a still cursor before she curls up asleep (5–3600, default 40) |
 | **Playful paw swipes** | random bat at the cursor while resting |
 | **Extra antics** | naps, belly-up, zoomies, stalking, zoomies and screen scratching |
+| **Dance to music** | listen to playback audio and dance to music (beat detection; still for movie audio) |
 | **Only on the desktop** | when on, she is drawn behind all windows (on the wallpaper only) |
 | **Start with Windows** | adds her to your login |
 | **Pause** | she freezes where she is |

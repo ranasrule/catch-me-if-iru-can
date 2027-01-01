@@ -1,7 +1,9 @@
 Catch Me If Iru Can - Linux
 
-1) pip install PySide6
+1) pip install PySide6 numpy
 2) python3 iru.py
 
 Needs an X11/Xorg session (Wayland does not expose the global cursor to apps).
-Options: python3 iru.py --size 80 --speed 100 --nap 40 | --no-antics | --no-playful | --tray-off
+Dancing needs PulseAudio/PipeWire 'parec' + numpy (she listens to what the PC is playing and
+only dances to music, not to movie audio). Options: --size 80 --speed 100 --nap 40 |
+--no-antics | --no-playful | --no-dance | --tray-off | --version

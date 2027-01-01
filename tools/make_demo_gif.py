@@ -70,6 +70,8 @@ class Sprites:
                           ("cat_stretch.png", "cat_stretch2.png", "cat_stretch3.png", "cat_stretch4.png")]
         self.scratch = [_fit(_load(n), ch) for n in
                         ("cat_scratch.png", "cat_scratch2.png", "cat_scratch3.png", "cat_scratch4.png")]
+        self.dance = [_fit(_load(n), ch) for n in
+                      ("cat_dance.png", "cat_dance2.png", "cat_dance3.png", "cat_dance4.png", "cat_dance5.png")]
 
 
 # --------------------------------------------------------------------------- #
@@ -191,6 +193,20 @@ def _heart(d, cx, cy, s, col):
     d.polygon([(cx - 2 * r, cy - r * 0.2), (cx + 2 * r, cy - r * 0.2), (cx, cy + s)], fill=col)
 
 
+def draw_notes(d, cx, cy, t, dh):
+    for i in range(2):
+        tt = (t + i * 0.5) % 1.0
+        alpha = int(240 * math.sin(math.pi * tt))
+        if alpha < 12:
+            continue
+        fsize = int(dh * (0.30 + 0.07 * i))
+        f = ImageFont.truetype(FONT_B, max(10, fsize))
+        nx = cx + dh * 0.30 + tt * dh * 0.42 + i * 7
+        ny = cy - dh * 0.36 - tt * dh * 0.55 - i * 5
+        d.text((nx + 1, ny + 1), "\u266A", font=f, fill=(0, 0, 0, alpha // 3))
+        d.text((nx, ny), "\u266A", font=f, fill=(150, 220, 255, alpha))
+
+
 def draw_hearts(d, cx, cy, t, dh):
     for i in range(2):
         tt = min(1.0, t + i * 0.18)
@@ -218,8 +234,8 @@ def build_frames():
     sp = Sprites(CH)
     frames = []  # dict: img, cx, cy, cur(x,y), caption, pressed, zzz, hearts
 
-    def add(cat, cx, cy, cur, cap, pressed=False, zzz=None, hearts=None):
-        frames.append(dict(cat=cat, cx=cx, cy=cy, cur=cur, cap=cap, pressed=pressed, zzz=zzz, hearts=hearts))
+    def add(cat, cx, cy, cur, cap, pressed=False, zzz=None, hearts=None, notes=None):
+        frames.append(dict(cat=cat, cx=cx, cy=cy, cur=cur, cap=cap, pressed=pressed, zzz=zzz, hearts=hearts, notes=notes))
 
     # 1) chasing the cursor (side view, running left)
     cap = "chasing the cursor"
@@ -296,7 +312,13 @@ def build_frames():
         cur = (430 + 250 * t, 300 + 26 * t)
         add(sp.scratch[i % 4], cur[0] - 44, cur[1] + 20, cur, cap, pressed=True)
 
-    # 12) back to sitting next to the cursor, purring
+    # 12) music plays -> the moonwalk / spin / tiptoe routine with music notes
+    cap = "music! moonwalk → spin → tiptoe  ♪"
+    cur = (480, 330)
+    rest = (cur[0] - 40, cur[1] - 12)
+    seq = [0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 4]
+    for i, k in enumerate(seq):
+        add(sp.dance[k], rest[0], rest[1], cur, cap, notes=(i / 7.0))
     cap = "…and back to sitting by your cursor"
     cur = (680, 326)
     for i in range(6):
@@ -325,6 +347,8 @@ def main():
         d = ImageDraw.Draw(im, "RGBA")
         if f["hearts"] is not None:
             draw_hearts(d, f["cx"], f["cy"], f["hearts"], cat.height)
+        if f.get("notes") is not None:
+            draw_notes(d, f["cx"], f["cy"], f["notes"], cat.height)
         if f["zzz"] is not None:
             draw_zzz(d, f["cx"], f["cy"], f["zzz"], cat.height)
         draw_cursor(d, f["cur"][0], f["cur"][1], f["pressed"])

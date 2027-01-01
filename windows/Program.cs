@@ -13,6 +13,366 @@ using Microsoft.Win32;
 
 namespace CatChase
 {
+    // ===========================================================================
+    //  Audio: WASAPI loopback capture + music-vs-movie classifier (drives dancing)
+    // ===========================================================================
+    public static class IruAudio
+    {
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
+
+        [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IMMDeviceEnumerator
+        {
+            int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
+        }
+
+        [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IMMDevice
+        {
+            int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        }
+
+        [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioClient
+        {
+            int Initialize(int shareMode, int streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr format, IntPtr audioSessionGuid);
+            int GetBufferSize(out int numBufferFrames);
+            int GetStreamLatency(out long latency);
+            int GetCurrentPadding(out int numPaddingFrames);
+            int IsFormatSupported(int shareMode, IntPtr format, out IntPtr closestMatch);
+            int GetMixFormat(out IntPtr deviceFormat);
+            int GetDevicePeriod(out long defaultDevicePeriod, out long minimumDevicePeriod);
+            int Start();
+            int Stop();
+            int Reset();
+            int SetEventHandle(IntPtr eventHandle);
+            int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+        }
+
+        [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioCaptureClient
+        {
+            int GetBuffer(out IntPtr data, out int numFrames, out int flags, out long devicePosition, out long qpcPosition);
+            int ReleaseBuffer(int numFramesRead);
+            int GetNextPacketSize(out int numFramesInNextPacket);
+        }
+
+        public static volatile bool Enabled = true;
+        public static float Level;        // smoothed loudness 0..1
+        public static float Beat;         // transient onset pulse 0..1 (fast attack, ~150 ms decay)
+        public static float Db = -90f;
+        public static float[] Bars = new float[24];
+        public static int SampleRate = 48000;
+        public static volatile float TickMs = 30f;   // measured spacing of the analysis ticks
+
+        static bool started;
+        static int newFrames;
+        static float[] ring = new float[2048];
+        static int ringPos, fill, rate = 48000, chans = 2, bits = 32, tag = 3;
+        static float[] fftRe = new float[1024], fftIm = new float[1024];
+        static float agcRef = -90f;
+        static float baseline;
+        static DateTime lastLog = DateTime.MinValue;
+        static void Log(string s)
+        {
+            try { File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audio.log"), DateTime.Now.ToString("HH:mm:ss.fff ") + s + "\r\n"); } catch { }
+        }
+
+        public static void Start()
+        {
+            if (started) return;
+            started = true;
+            Thread t = new Thread(new ThreadStart(Loop));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static void Loop()
+        {
+            try
+            {
+                IMMDeviceEnumerator en = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                IMMDevice dev;
+                if (en.GetDefaultAudioEndpoint(0, 0, out dev) != 0) { Log("no endpoint"); return; }
+                Log("endpoint ok");
+                Guid iid = typeof(IAudioClient).GUID;
+                object o;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) { Log("activate failed"); return; }
+                Log("activated");
+                IAudioClient ac = (IAudioClient)o;
+                IntPtr fmt;
+                if (ac.GetMixFormat(out fmt) != 0) return;
+                tag = Marshal.ReadInt16(fmt);
+                chans = Math.Max(1, (int)Marshal.ReadInt16(fmt, 2));
+                rate = Marshal.ReadInt32(fmt, 4);
+                bits = Marshal.ReadInt16(fmt, 14);
+                SampleRate = rate;
+                Log("mix tag=" + tag + " ch=" + chans + " rate=" + rate + " bits=" + bits);
+                int ihr = ac.Initialize(0, 0x00020000, 10000000, 0, fmt, IntPtr.Zero);   // AUDCLNT_STREAMFLAGS_LOOPBACK
+                Log("init hr=" + ihr);
+                if (ihr != 0) return;
+                Guid cid = typeof(IAudioCaptureClient).GUID;
+                object co;
+                if (ac.GetService(ref cid, out co) != 0) return;
+                IAudioCaptureClient cap = (IAudioCaptureClient)co;
+                int shr = ac.Start();
+                Log("start hr=" + shr);
+                if (shr != 0) return;
+                DateTime next = DateTime.Now;
+                while (true)
+                {
+                    int psize;
+                    cap.GetNextPacketSize(out psize);
+                    while (psize > 0)
+                    {
+                        IntPtr data; int frames, flags; long dp, qp;
+                        int ghr = cap.GetBuffer(out data, out frames, out flags, out dp, out qp);
+                        if (ghr == 0 && frames > 0)
+                        {
+                            if ((flags & 2) == 0 && data != IntPtr.Zero && (tag == 3 || tag == -2) && bits == 32)
+                            {
+                                float[] tmp = new float[frames * chans];
+                                Marshal.Copy(data, tmp, 0, tmp.Length);
+                                for (int i = 0; i < frames; i++)
+                                {
+                                    float m = 0;
+                                    for (int c = 0; c < chans; c++) m += tmp[i * chans + c];
+                                    ring[ringPos] = m / chans;
+                                    ringPos = (ringPos + 1) % ring.Length;
+                                    if (fill < ring.Length) fill++;
+                                }
+                                newFrames += frames;
+                            }
+                            cap.ReleaseBuffer(frames);
+                        }
+                        if (ghr != 0) break;
+                        cap.GetNextPacketSize(out psize);
+                    }
+                    if (DateTime.Now >= next)
+                    {
+                        next = DateTime.Now.AddMilliseconds(30);
+                        Tick();
+                    }
+                    Thread.Sleep(15);
+                }
+            }
+            catch (Exception ex) { Log("EX " + ex.GetType().Name + ": " + ex.Message); }
+        }
+
+        static DateTime lastTickAt;
+        static void Tick()
+        {
+            if (lastTickAt != default(DateTime)) { float ms = (float)(DateTime.Now - lastTickAt).TotalMilliseconds; if (ms > 5f && ms < 200f) TickMs += (ms - TickMs) * 0.1f; }
+            lastTickAt = DateTime.Now;
+            bool hasData = newFrames > 0;
+            if (DateTime.Now - lastLog > TimeSpan.FromSeconds(1)) { lastLog = DateTime.Now; Log("tick data=" + hasData + " newFrames=" + newFrames + " fill=" + fill + " db=" + Db.ToString("F1") + " lvl=" + Level.ToString("F2") + " flux=" + IruMusic.Flux.ToString("F2") + " beat=" + IruMusic.BeatScore.ToString("F2") + " bpm=" + IruMusic.Bpm + " rit=" + IruMusic.Rit.ToString("F2") + " sust=" + IruMusic.Sust.ToString("F2") + " music=" + IruMusic.Music); }
+            newFrames = 0;
+            if (!Enabled) { Level = 0f; Db = -90f; IruMusic.OnAudio(0f, Bars, false); return; }
+            int n = Math.Min(fill, ring.Length);
+            double sum = 0;
+            for (int i = 0; i < n; i++) sum += ring[i] * ring[i];
+            float rms = n > 0 ? (float)Math.Sqrt(sum / n) : 0f;
+            float db = (hasData && rms > 1e-6f) ? (float)(20 * Math.Log10(rms)) : -90f;
+            Db = db;
+            bool audible = hasData && db > -80f;
+            if (audible)
+            {
+                if (agcRef <= -80f) agcRef = db;
+                if (db > agcRef) agcRef += (db - agcRef) * 0.25f;
+                else agcRef += (db - agcRef) * 0.003f;
+            }
+            else agcRef += (-90f - agcRef) * 0.0006f;
+            float span = 26f;
+            float lv = audible ? (db - (agcRef - span)) / span : 0f;
+            if (lv < 0f) lv = 0f;
+            if (lv > 1f) lv = 1f;
+            if (lv > Level) Level += (lv - Level) * 0.55f;
+            else Level += (lv - Level) * 0.16f;
+            // transient (beat) envelope: fires when the level jumps above the slow baseline
+            float exc = lv - baseline;
+            if (exc > 0.06f)
+            {
+                float b = Math.Min(1f, exc * 2.0f);
+                if (b > Beat) Beat = b;
+            }
+            Beat *= 0.80f;
+            baseline += (lv - baseline) * 0.045f;
+            if (Level < 0.006f) { Level = 0f; Beat = 0f; IruMusic.OnAudio(0f, Bars, false); return; }
+            if (!audible) { IruMusic.OnAudio(Level, Bars, false); return; }
+            Spectrum();
+            IruMusic.OnAudio(Level, Bars, true);
+        }
+
+        static void Spectrum()
+        {
+            int n = 1024;
+            if (fill < n) return;
+            for (int i = 0; i < n; i++)
+            {
+                int idx = (ringPos - n + i + 4096) % ring.Length;
+                float w = 0.5f - 0.5f * (float)Math.Cos(2 * Math.PI * i / (n - 1));
+                fftRe[i] = ring[idx] * w;
+                fftIm[i] = 0f;
+            }
+            Fft(fftRe, fftIm, n);
+            int nb = Bars.Length;
+            int fullBins = n / 2;
+            for (int i = 0; i < nb; i++)
+            {
+                double f0 = 40.0 * Math.Pow(12000.0 / 40.0, i / (double)nb);
+                double f1 = 40.0 * Math.Pow(12000.0 / 40.0, (i + 1) / (double)nb);
+                int b0 = Math.Max(1, (int)(f0 * n / rate));
+                int b1 = Math.Min(fullBins - 1, Math.Max(b0, (int)(f1 * n / rate)));
+                double mx = 0;
+                for (int b = b0; b <= b1; b++)
+                {
+                    double mag = Math.Sqrt(fftRe[b] * fftRe[b] + fftIm[b] * fftIm[b]) / n;
+                    if (mag > mx) mx = mag;
+                }
+                float val = (float)Math.Min(1.0, Math.Sqrt(mx * 6.0));
+                if (val > Bars[i]) Bars[i] = val;
+                else Bars[i] *= 0.85f;
+            }
+        }
+
+        static void Fft(float[] re, float[] im, int n)
+        {
+            int j = 0;
+            for (int i = 1; i < n; i++)
+            {
+                int bit = n >> 1;
+                for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+                j ^= bit;
+                if (i < j) { float t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+            }
+            for (int len = 2; len <= n; len <<= 1)
+            {
+                double ang = -2 * Math.PI / len;
+                float wr = (float)Math.Cos(ang), wi = (float)Math.Sin(ang);
+                for (int i = 0; i < n; i += len)
+                {
+                    float cr = 1, ci = 0;
+                    for (int k = 0; k < len / 2; k++)
+                    {
+                        int u = i + k, v = i + k + len / 2;
+                        float tr = re[v] * cr - im[v] * ci;
+                        float ti = re[v] * ci + im[v] * cr;
+                        re[v] = re[u] - tr; im[v] = im[u] - ti;
+                        re[u] += tr; im[u] += ti;
+                        float ncr = cr * wr - ci * wi;
+                        ci = cr * wi + ci * wr; cr = ncr;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- "is this music or a movie?": beat periodicity of the onset envelope ---------------
+    //  music -> steady beat (autocorrelation peak at 55..180 BPM) + sustained loudness
+    //  movie  -> speech bursts / explosions: no periodicity, lots of gaps  -> no dancing
+    public static class IruMusic
+    {
+        public static volatile bool Music;
+        public static volatile float BeatScore;
+        public static volatile float Rit;      // rhythm regularity (peak-interval consistency 0..1)
+        public static volatile float Sust;     // fraction of the last ~2.7 s that was loud
+        public static volatile float Flux;
+        public static volatile int Bpm;
+
+        static readonly float[] env = new float[128];
+        static int envPos, envFill;
+        static readonly float[] prevBars = new float[24];
+        static readonly float[] lvlHist = new float[90];
+        static int lvlPos, lvlFill;
+        static int ticks;
+        static DateTime lastMusic = DateTime.MinValue;
+        static float bestSmooth;
+
+        public static void OnAudio(float level, float[] bars, bool audible)
+        {
+            float flux = 0f;
+            if (audible)
+            {
+                for (int i = 0; i < bars.Length; i++)
+                {
+                    float d = bars[i] - prevBars[i];
+                    if (d > 0f) flux += d;
+                }
+            }
+            for (int i = 0; i < bars.Length; i++) prevBars[i] = bars[i];
+            Flux += (flux - Flux) * 0.4f;
+            env[envPos] = flux; envPos = (envPos + 1) % env.Length; if (envFill < env.Length) envFill++;
+            lvlHist[lvlPos] = audible ? level : 0f; lvlPos = (lvlPos + 1) % lvlHist.Length; if (lvlFill < lvlHist.Length) lvlFill++;
+            ticks++;
+            if (ticks % 4 != 0) { Decay(); return; }
+
+            int n = envFill;
+            if (n < 45) { BeatScore = 0f; Bpm = 0; Music = false; return; }
+            double m = 0;
+            for (int i = 0; i < n; i++) m += env[i];
+            m /= n;
+            double var = 0;
+            for (int i = 0; i < n; i++) { double d = env[i] - m; var += d * d; }
+            float best = 0f; int bestLag = 0;
+            if (var > 1e-7)
+            {
+                double tsec = Math.Max(0.01, IruAudio.TickMs / 1000.0);
+                int lagLo = Math.Max(6, (int)Math.Floor(0.333 / tsec));   // 180 BPM
+                int lagHi = Math.Min(n - 12, (int)Math.Ceiling(1.10 / tsec));   // 55 BPM
+                for (int lag = lagLo; lag <= lagHi; lag++)
+                {
+                    double r = 0; int cnt = 0;
+                    for (int i = 0; i + lag < n; i++) { r += (env[i] - m) * (env[i + lag] - m); cnt++; }
+                    if (cnt < 10) break;
+                    r = (r / cnt) / (var / n);
+                    if (r > best) { best = (float)r; bestLag = lag; }
+                }
+            }
+            bestSmooth += (best - bestSmooth) * 0.55f;
+            BeatScore = bestSmooth;
+            double tsecB = Math.Max(0.01, IruAudio.TickMs / 1000.0);
+            Bpm = bestLag > 0 ? (int)Math.Round(60.0 / (bestLag * tsecB)) : 0;
+            float sust = 0f;
+            for (int i = 0; i < lvlFill; i++) if (lvlHist[i] > 0.12f) sust += 1f;
+            sust /= Math.Max(1, lvlFill);
+            Sust = sust;
+            // rhythm regularity: are the onset peaks evenly spaced? (music: yes; speech / explosions: no)
+            float[] o = new float[n];
+            for (int i = 0; i < n; i++) o[i] = env[(envPos - n + i + env.Length * 2) % env.Length];
+            double sd = Math.Sqrt(var / n);
+            float[] sm = new float[n];
+            for (int i = 0; i < n; i++) sm[i] = (o[i] + (i > 0 ? o[i - 1] : o[i]) + (i + 1 < n ? o[i + 1] : o[i])) / 3f;
+            float th = (float)(m + 0.45 * sd);
+            List<int> peaks = new List<int>();
+            int lastPk = -100;
+            for (int i = 1; i + 1 < n; i++)
+                if (sm[i] > sm[i - 1] && sm[i] >= sm[i + 1] && sm[i] > th && i - lastPk >= 6) { peaks.Add(i); lastPk = i; }
+            double rit = 0;
+            if (peaks.Count >= 4)
+            {
+                int k = peaks.Count - 1;
+                double mi = 0;
+                for (int j = 0; j < k; j++) mi += peaks[j + 1] - peaks[j];
+                mi /= k;
+                double v = 0;
+                for (int j = 0; j < k; j++) { double d = (peaks[j + 1] - peaks[j]) - mi; v += d * d; }
+                v /= k;
+                double cv = Math.Sqrt(v) / Math.Max(1e-6, mi);
+                rit = Math.Max(0, 1.0 - cv / 0.28);
+            }
+            Rit += ((float)rit - Rit) * 0.5f;
+            bool musicNow = audible && best >= 0.30f && Rit >= 0.55f && m >= 0.025 && sust >= 0.50f;
+            if (musicNow) { Music = true; lastMusic = DateTime.Now; }
+            else Decay();
+        }
+
+        static void Decay()
+        {
+            if (Music && (DateTime.Now - lastMusic).TotalSeconds > 2.5) Music = false;
+        }
+    }
+
     static class Program
     {
         static Mutex mutex;
@@ -57,6 +417,7 @@ namespace CatChase
         public int speedPct = 100;    // 40..250
         public int napAfterSec = 40;  // cursor still for this long -> she curls up asleep
         public bool desktopOnly = false; // true = draw only on the desktop (behind all windows)
+        public bool danceToMusic = true;   // dance when the beat detector hears music (stays still for movie audio)
         public bool paused = false;
         public bool playful = true;   // paw swipes while sitting
         public bool antics = true;    // stalk, zoomies, nap, tail chase, purr
@@ -101,6 +462,7 @@ namespace CatChase
         Image[] sniffR = new Image[4], sniffL = new Image[4];
         Image[] scratchR = new Image[4];   // standing up, facing the screen, scratching
         Image[] stretchR = new Image[4], stretchL = new Image[4];
+        Image[] danceR = new Image[5], danceL = new Image[5];   // moonwalk, spin, tiptoe
         Image[] top = new Image[4];   // top-down view, nose pointing up the image
         static readonly int[] runOrder = { 0, 3, 1, 2 };    // extended -> landing -> gathered -> push-off
         static readonly int[] groomOrder = { 1, 2, 0, 3 };  // head-up -> tongue out -> contact -> lick
@@ -127,6 +489,7 @@ namespace CatChase
         double cursorStillT = 0; Point lastCur; bool lastCurInit = false;
         bool stalking = false; double stalkT = 0, stalkClock = 0, stalkCool = 0;
         bool napping = false; double napAnim = 0; double napCool = 0;
+        bool dancing = false; double danceT = 0;   // dancing to music
         bool bellyUp = false; double bellyT = 0;
         bool sniffing = false; double sniffT = 0;
         bool scratching = false; double scratchT = 0; float lastDist = 999f;
@@ -217,6 +580,7 @@ namespace CatChase
                         if (d.ContainsKey("playful")) S.playful = Convert.ToBoolean(d["playful"]);
                         if (d.ContainsKey("antics")) S.antics = Convert.ToBoolean(d["antics"]);
                         if (d.ContainsKey("desktopOnly")) S.desktopOnly = Convert.ToBoolean(d["desktopOnly"]);
+                        if (d.ContainsKey("danceToMusic")) S.danceToMusic = Convert.ToBoolean(d["danceToMusic"]);
                     }
                 }
             }
@@ -237,6 +601,7 @@ namespace CatChase
                 d["playful"] = S.playful;
                 d["antics"] = S.antics;
                 d["desktopOnly"] = S.desktopOnly;
+                d["danceToMusic"] = S.danceToMusic;
                 File.WriteAllText(settingsPath, js.Serialize(d));
             }
             catch { }
@@ -391,6 +756,14 @@ namespace CatChase
                 stretchR[i] = ScaleImg(src, (int)Math.Round(src.Width * (double)sth / src.Height), sth);
                 stretchL[i] = Mirror(stretchR[i]);
             }
+            Image[] rawDance = { LoadSprite("cat_dance.png"), LoadSprite("cat_dance2.png"), LoadSprite("cat_dance3.png"), LoadSprite("cat_dance4.png"), LoadSprite("cat_dance5.png") };
+            for (int i = 0; i < 5; i++)
+            {
+                Image src = rawDance[i];
+                if (src == null) src = s0;
+                danceR[i] = ScaleImg(src, (int)Math.Round(src.Width * (double)ch / src.Height * 0.96), ch);
+                danceL[i] = Mirror(danceR[i]);
+            }
 
             dh = ch;
             dw = Math.Max(Math.Max(Math.Max(Math.Max(Math.Max(runR[0].Width, runR[1].Width), runR[2].Width), runR[3].Width), sitR.Width), groomR[0].Width);
@@ -521,6 +894,7 @@ namespace CatChase
             f.Playful = S.playful;
             f.Antics = S.antics;
             f.DesktopOnly = S.desktopOnly;
+            f.DanceToMusic = S.danceToMusic;
             f.AutoStart = IsAutoStart();
             f.PausedCat = S.paused;
             if (f.ShowDialog(this) == DialogResult.OK)
@@ -532,6 +906,8 @@ namespace CatChase
                 S.playful = f.Playful;
                 S.antics = f.Antics;
                 S.desktopOnly = f.DesktopOnly;
+                S.danceToMusic = f.DanceToMusic;
+                IruAudio.Enabled = S.danceToMusic;
                 S.paused = f.PausedCat;
                 ApplyTopMode();
                 if (f.AutoStart != IsAutoStart()) SetAutoStart(f.AutoStart);
@@ -623,6 +999,8 @@ namespace CatChase
             };
             hello.Start();
             nextGroomAt = 1.6 + rnd.NextDouble() * 1.8;
+            IruAudio.Enabled = S.danceToMusic;
+            IruAudio.Start();
             ApplyTopMode();
             sw.Start();
             lastTick = 0; lastRender = -1;
@@ -656,7 +1034,7 @@ namespace CatChase
                     File.WriteAllText(Path.Combine(exeDir, "debug.txt"), string.Format(
                         "t={0:F1} cur={1},{2} vs={3},{4},{5},{6} c={7:F0},{8:F0} loc={9},{10} sit={11} dir={12} W={13} H={14} dh={15} scrW={16}",
                         now, Cursor.Position.X, Cursor.Position.Y, vs0.Left, vs0.Top, vs0.Right, vs0.Bottom, cx, cy, Left, Top, sitting, dir, W, H, dh,
-                        Screen.PrimaryScreen.Bounds.Width));
+                        Screen.PrimaryScreen.Bounds.Width) + string.Format(" | lvl={0:F2} flux={1:F2} beat={2:F2} bpm={3} music={4} dance={5}", IruAudio.Level, IruMusic.Flux, IruMusic.BeatScore, IruMusic.Bpm, IruMusic.Music, dancing));
                 } catch { }
             }
             if (S.paused) return;
@@ -696,6 +1074,8 @@ namespace CatChase
             double dist = Math.Sqrt((ctx - cx) * (ctx - cx) + (cty - cy) * (cty - cy));
 
             bool changed = false;
+            bool musicNow = IruMusic.Music && IruAudio.Level > 0.01f;
+            if (!musicNow) dancing = false;
 
             if (scratchOn && sitting)
             {
@@ -714,7 +1094,7 @@ namespace CatChase
                 if (napping)
                 {
                     napAnim += dt;
-                    if (cursorStillT < 0.25 || alen < Math.Max(30.0, sitR.Width * 0.80))
+                    if (cursorStillT < 0.25 || alen < Math.Max(30.0, sitR.Width * 0.80) || musicNow)
                     {
                         // wake up: stretch, then sit again (she sits right next to the cursor, so only
                         // a pointer actually on her body - or the pointer moving - wakes her)
@@ -736,6 +1116,21 @@ namespace CatChase
                 {
                     swipeT += dt;
                     if (swipeT > 0.24) { swipeT = -1; swipeCool = 1.0 + rnd.NextDouble() * 1.4; }
+                    changed = true;
+                }
+                else if (musicNow && !grooming && !bellyUp && !sniffing && !stalking && stretching < 0)
+                {
+                    // music is playing: the routine - moonwalk glide, spin, standing on toes (3.2 s loop)
+                    dancing = true;
+                    danceT += dt;
+                    double dtm0 = danceT % 3.2;
+                    if (dtm0 < 1.0)
+                    {
+                        // moonwalk: she glides BACKWARD, i.e. opposite to the way she faces
+                        double gx = cx + (dir < 0 ? 1.0 : -1.0) * 48.0 * dt;
+                        double half = dw * 0.60;
+                        if (gx > vs.Left + half && gx < vs.Right - half) cx = (float)gx;
+                    }
                     changed = true;
                 }
                 else if (dist > GO_D || (!flippedToRight && cx > cur.X - 10f))
@@ -949,7 +1344,7 @@ namespace CatChase
             float ox = 0, oy = 0, bob = 0;
             float sq = 1f;
             double rot = 0;      // degrees, clockwise positive
-            bool drawZzz = false, drawHearts = false;
+            bool drawZzz = false, drawHearts = false, drawNotes = false;
 
             if (!sitting && swipeT < 0)
             {
@@ -1022,6 +1417,20 @@ namespace CatChase
                 bool low = (gi == 0 || gi == 3);
                 bob = low ? (float)(dh * 0.012) : (float)(-dh * 0.018);
             }
+            else if (dancing && sitting)
+            {
+                // routine on a 3.2 s loop: moonwalk (0-1.0 s) -> spin (1.0-1.6 s) -> standing on toes (1.6-3.2 s)
+                double dtm = danceT % 3.2;
+                int dk;
+                if (dtm < 1.0) dk = (int)(dtm / 0.25) % 2;                    // moonwalk stride A / B
+                else if (dtm < 1.6) dk = 2 + (int)((dtm - 1.0) / 0.30) % 2;   // spin, back then front-left
+                else dk = 4;                                                  // tiptoe finish
+                img = faceLeft ? danceL[dk] : danceR[dk];
+                if (dk == 2 || dk == 3) rot = (float)(((dtm - 1.0) / 0.6) * 330.0);   // the spin: a twirl across the two spin frames
+                else if (dk == 4) bob = (float)(-Math.Abs(Math.Sin(danceT * 5.0)) * dh * 0.012);   // toe bounce
+                else bob = (float)(-Math.Abs(Math.Sin(dtm * 2.0 * Math.PI * 2.0)) * dh * 0.012);   // moonwalk bob
+                drawNotes = true;
+            }
             else if (napping && sitting)
             {
                 img = faceLeft ? sleepL : sleepR;
@@ -1059,6 +1468,7 @@ namespace CatChase
 
             if (drawZzz) DrawZzz();
             if (drawHearts) DrawHearts(nowS);
+            if (drawNotes) DrawNotes();
 
             Point loc = new Point((int)Math.Round(cx - W / 2.0), (int)Math.Round(cy - H / 2.0));
             if (Location != loc) Location = loc;
@@ -1084,6 +1494,30 @@ namespace CatChase
                     float zy = baseY - (float)(t * dh * 0.55) - i * 4;
                     gBuf.DrawString("Z", f, shb, zx + 1.5f, zy + 1.5f);
                     gBuf.DrawString("Z", f, br, zx, zy);
+                }
+            }
+        }
+
+
+        void DrawNotes()
+        {
+            float baseX = W / 2f + dw * 0.22f;
+            float baseY = H / 2f - dh * 0.34f;
+            for (int i = 0; i < 2; i++)
+            {
+                double phase = (danceT * 0.45 + i * 0.5) % 1.0;
+                double t = phase;
+                int alpha = (int)(240 * Math.Sin(Math.PI * t));
+                if (alpha < 10) continue;
+                float size = (float)(dh * (0.26 + 0.06 * i));
+                float nx = baseX + (float)(t * dw * 0.34) + i * 7f;
+                float ny = baseY - (float)(t * dh * 0.62) - i * 5f;
+                using (Font fn = new Font("Segoe UI Symbol", size, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(alpha / 3, 0, 0, 0)))
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(alpha, 150, 220, 255)))
+                {
+                    gBuf.DrawString("\u266A", fn, sh, nx + 1.5f, ny + 1.5f);
+                    gBuf.DrawString("\u266A", fn, br, nx, ny);
                 }
             }
         }
@@ -1149,12 +1583,13 @@ namespace CatChase
         public bool Playful = true;
         public bool Antics = true;
         public bool DesktopOnly = false;
+        public bool DanceToMusic = true;
         public bool AutoStart = false;
         public bool PausedCat = false;
 
         TrackBar tbSize, tbSpeed, tbNap;
         Label lblSizeVal, lblSpeedVal, lblSpeedHint, lblNapVal;
-        CheckBox cbPlayful, cbAntics, cbDesktop, cbAuto, cbPause;
+        CheckBox cbPlayful, cbAntics, cbDance, cbDesktop, cbAuto, cbPause;
         bool loading = true;
 
         public SettingsForm()
@@ -1164,7 +1599,7 @@ namespace CatChase
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(440, 472);
+            ClientSize = new Size(440, 498);
             BackColor = Color.FromArgb(28, 30, 36);
             ForeColor = Color.FromArgb(234, 236, 240);
             Font = new Font("Segoe UI", 10f);
@@ -1282,28 +1717,34 @@ namespace CatChase
             cbAntics.Location = new Point(16, 308);
             Controls.Add(cbAntics);
 
+            cbDance = new CheckBox();
+            cbDance.Text = "Dance to music (beat detection; sits still for movies)";
+            cbDance.AutoSize = true;
+            cbDance.Location = new Point(16, 334);
+            Controls.Add(cbDance);
+
             cbDesktop = new CheckBox();
             cbDesktop.Text = "Only on the desktop (behind all windows)";
             cbDesktop.AutoSize = true;
-            cbDesktop.Location = new Point(16, 334);
+            cbDesktop.Location = new Point(16, 360);
             Controls.Add(cbDesktop);
 
             cbAuto = new CheckBox();
             cbAuto.Text = "Start with Windows";
             cbAuto.AutoSize = true;
-            cbAuto.Location = new Point(16, 360);
+            cbAuto.Location = new Point(16, 386);
             Controls.Add(cbAuto);
 
             cbPause = new CheckBox();
             cbPause.Text = "Pause the cat";
             cbPause.AutoSize = true;
-            cbPause.Location = new Point(16, 386);
+            cbPause.Location = new Point(16, 412);
             Controls.Add(cbPause);
 
             Button ok = new Button();
             ok.Text = "OK";
             ok.Size = new Size(86, 30);
-            ok.Location = new Point(250, 430);
+            ok.Location = new Point(250, 456);
             ok.BackColor = Color.FromArgb(60, 120, 200);
             ok.ForeColor = Color.White;
             ok.FlatStyle = FlatStyle.Flat;
@@ -1316,6 +1757,7 @@ namespace CatChase
                 NapAfterSec = tbNap.Value;
                 Playful = cbPlayful.Checked;
                 Antics = cbAntics.Checked;
+                DanceToMusic = cbDance.Checked;
                 DesktopOnly = cbDesktop.Checked;
                 AutoStart = cbAuto.Checked;
                 PausedCat = cbPause.Checked;
@@ -1327,7 +1769,7 @@ namespace CatChase
             Button cancel = new Button();
             cancel.Text = "Cancel";
             cancel.Size = new Size(86, 30);
-            cancel.Location = new Point(342, 430);
+            cancel.Location = new Point(342, 456);
             cancel.BackColor = Color.FromArgb(52, 56, 66);
             cancel.ForeColor = Color.FromArgb(234, 236, 240);
             cancel.FlatStyle = FlatStyle.Flat;
@@ -1350,6 +1792,7 @@ namespace CatChase
             UpdateSpeedLabels();
             cbPlayful.Checked = Playful;
             cbAntics.Checked = Antics;
+            cbDance.Checked = DanceToMusic;
             cbDesktop.Checked = DesktopOnly;
             cbAuto.Checked = AutoStart;
             cbPause.Checked = PausedCat;

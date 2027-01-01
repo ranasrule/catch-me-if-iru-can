@@ -27,7 +27,9 @@ import json
 import math
 import os
 import random
+import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -39,7 +41,7 @@ except ImportError:
     sys.exit(1)
 
 APP_NAME = "Catch Me If Iru Can"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(HERE, "sprites")
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".config", "iru", "config.json")
@@ -59,6 +61,7 @@ DEFAULT_CONFIG = {
     "nap": 40,         # seconds of still cursor before she sleeps
     "playful": True,
     "antics": True,
+    "dance": True,     # dance when music is playing (beat detection; silent for movie audio)
 }
 
 
@@ -122,6 +125,219 @@ class _X11Buttons:
             return bool(mask.value & 0x100)  # Button1Mask
         except Exception:
             return False
+
+
+# --------------------------------------------------------------------------- #
+# audio: loopback capture (parec) + "is this music or a movie?" beat classifier
+# --------------------------------------------------------------------------- #
+class AudioWatch:
+    """Listens to the system's playback audio (PulseAudio/PipeWire monitor via parec).
+
+    level        smoothed loudness 0..1
+    music        True while the onsets look like music (steady beat, sustained) - she dances
+    flux/beat/rit/bpm  diagnostics
+    Movie dialog / explosions stay silent for her (no periodic beat, lots of gaps).
+    Needs numpy; if parec or numpy is missing she simply does not dance.
+    """
+
+    def __init__(self):
+        self.level = 0.0
+        self.music = False
+        self.flux = 0.0
+        self.beat = 0.0
+        self.rit = 0.0
+        self.sust = 0.0
+        self.bpm = 0
+        self.ready = False
+        self._np = None
+        try:
+            import numpy  # noqa: F401
+            self._np = numpy
+        except Exception:
+            return
+        self._proc = None
+        try:
+            self._proc = self._open_parec()
+        except Exception:
+            self._proc = None
+        if self._proc is None:
+            return
+        self.ready = True
+        threading.Thread(target=self._run, daemon=True).start()
+
+    @staticmethod
+    def _open_parec():
+        dev = "@DEFAULT_MONITOR@"
+        try:
+            out = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True, text=True, timeout=3).stdout
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) > 1 and "monitor" in parts[1].lower():
+                    dev = parts[1]
+                    break
+        except Exception:
+            pass
+        for args in (["parec", "--format=float32le", "--rate=48000", "--channels=1", "--device=" + dev],
+                     ["parec", "--format=float32le", "--rate=48000", "--channels=1"]):
+            try:
+                p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                time.sleep(0.05)
+                if p.poll() is None:
+                    return p
+            except Exception:
+                pass
+        return None
+
+    def _run(self):
+        np = self._np
+        rate = 48000
+        n_fft = 1024
+        tick_n = int(rate * 0.030)
+        ring = np.zeros(4096, dtype=np.float32)
+        fill = 0
+        win = np.hanning(n_fft).astype(np.float32)
+        freqs = np.fft.rfftfreq(n_fft, 1.0 / rate)
+        edges = 40.0 * (12000.0 / 40.0) ** (np.arange(25) / 24.0)
+        bidx = [np.where((freqs >= edges[i]) & (freqs < edges[i + 1]))[0] for i in range(24)]
+        bars = np.zeros(24, dtype=np.float32)
+        prev = np.zeros(24, dtype=np.float32)
+        env = np.zeros(128, dtype=np.float32)
+        epos = efill = 0
+        lvlh = np.zeros(90, dtype=np.float32)
+        lpos = lfill = 0
+        agc = -90.0
+        baseline = 0.0
+        beat = 0.0
+        level = 0.0
+        flux = 0.0
+        best = 0.0
+        rit = 0.0
+        sust = 0.0
+        music = False
+        last_music = -99.0
+        ticks = 0
+        acc = np.zeros(0, dtype=np.float32)
+        try:
+            while True:
+                data = self._proc.stdout.read(4096)      # 1024 float32 = 21 ms of audio
+                if not data:
+                    break
+                s = np.frombuffer(data, dtype=np.float32)
+                n = len(s)
+                if n >= ring.size:
+                    ring[:] = s[-ring.size:]
+                    fill = ring.size
+                else:
+                    ring = np.roll(ring, -n)
+                    ring[-n:] = s
+                    fill = min(ring.size, fill + n)
+                acc = np.concatenate([acc, s])
+                while acc.size >= tick_n:
+                    cur = acc[:tick_n]
+                    acc = acc[tick_n:]
+                    ticks += 1
+                    rms = float(np.sqrt(np.mean(cur * cur)))
+                    db = 20.0 * math.log10(rms) if rms > 1e-6 else -90.0
+                    audible = db > -80.0
+                    if audible:
+                        if agc <= -80.0:
+                            agc = db
+                        if db > agc:
+                            agc += (db - agc) * 0.25
+                        else:
+                            agc += (db - agc) * 0.003
+                    else:
+                        agc += (-90.0 - agc) * 0.0006
+                    lv = min(1.0, max(0.0, (db - (agc - 26.0)) / 26.0)) if audible else 0.0
+                    level += (lv - level) * (0.55 if lv > level else 0.16)
+                    exc = lv - baseline
+                    if exc > 0.06:
+                        b = min(1.0, exc * 2.0)
+                        if b > beat:
+                            beat = b
+                    beat *= 0.80
+                    baseline += (lv - baseline) * 0.045
+                    if level < 0.006:
+                        level = 0.0
+                    # spectrum -> 24 bands -> onset flux
+                    fl = 0.0
+                    if audible and level > 0.006 and fill >= n_fft:
+                        seg = ring[-n_fft:] * win
+                        sp = np.abs(np.fft.rfft(seg)) / n_fft
+                        for i in range(24):
+                            ix = bidx[i]
+                            mx = float(sp[ix].max()) if ix.size else 0.0
+                            val = min(1.0, math.sqrt(mx * 6.0))
+                            if val > bars[i]:
+                                bars[i] = val
+                            else:
+                                bars[i] *= 0.85
+                            d = float(bars[i]) - float(prev[i])
+                            if d > 0.0:
+                                fl += d
+                        prev[:] = bars
+                    flux += (fl - flux) * 0.4
+                    env[epos] = fl
+                    epos = (epos + 1) % 128
+                    efill = min(128, efill + 1)
+                    lvlh[lpos] = level if audible else 0.0
+                    lpos = (lpos + 1) % 90
+                    lfill = min(90, lfill + 1)
+
+                    if ticks % 4 == 0:
+                        n_e = efill
+                        if n_e >= 45:
+                            o = np.roll(env, -(epos % 128))[-n_e:]
+                            m = float(o.mean())
+                            var = float(((o - m) ** 2).sum())
+                            best_lag = 0
+                            bestr = 0.0
+                            if var > 1e-7:
+                                lags = np.arange(max(6, int(0.333 / 0.030)), min(n_e - 12, int(1.10 / 0.030)) + 1)
+                                for lag in lags:
+                                    a = o[:-lag] - m
+                                    b = o[lag:] - m
+                                    r = float((a * b).mean()) / (var / n_e)
+                                    if r > bestr:
+                                        bestr, best_lag = r, int(lag)
+                            best += (bestr - best) * 0.55
+                            bpm = int(round(60.0 / (best_lag * 0.030))) if best_lag > 0 else 0
+                            sust = float((lvlh[:lfill] > 0.12).sum()) / max(1, lfill)
+                            # rhythm regularity: are onset peaks evenly spaced?
+                            if var > 1e-7:
+                                sd = math.sqrt(var / n_e)
+                                sm = (o + np.roll(o, 1) + np.roll(o, -1)) / 3.0
+                                th = m + 0.45 * sd
+                                peaks = []
+                                lastp = -100
+                                for i in range(1, n_e - 1):
+                                    if sm[i] > sm[i - 1] and sm[i] >= sm[i + 1] and sm[i] > th and i - lastp >= 6:
+                                        peaks.append(i)
+                                        lastp = i
+                                rv = 0.0
+                                if len(peaks) >= 4:
+                                    iv = np.diff(np.array(peaks, dtype=np.float32))
+                                    mi = float(iv.mean())
+                                    cv = float(iv.std()) / max(1e-6, mi)
+                                    rv = max(0.0, 1.0 - cv / 0.28)
+                                rit += (rv - rit) * 0.5
+                            now_t = time.monotonic()
+                            if audible and bestr >= 0.30 and rit >= 0.55 and m >= 0.025 and sust >= 0.50:
+                                music = True
+                                last_music = now_t
+                            elif music and now_t - last_music > 2.5:
+                                music = False
+                            self.bpm = bpm
+                            self.beat = best
+                            self.sust = sust
+                    if music and time.monotonic() - last_music > 2.5:
+                        music = False
+                    self.level = level
+                    self.music = music
+                    self.flux = flux
+                    self.rit = rit
+        except Exception:
+            pass
 
 
 # --------------------------------------------------------------------------- #
@@ -250,6 +466,17 @@ class Sprites:
             self.stretch_r.append(p)
             self.stretch_l.append(_mirror(p))
 
+        dn = [_load("cat_dance.png"), _load("cat_dance2.png"), _load("cat_dance3.png"),
+              _load("cat_dance4.png"), _load("cat_dance5.png")]
+        self.dance_r = []
+        self.dance_l = []
+        for src in dn:
+            if src is None:
+                src = s0
+            q = _scale(src, src.width() * ch / src.height() * 0.96, ch)
+            self.dance_r.append(q)
+            self.dance_l.append(_mirror(q))
+
         self.dh = float(ch)
         cand = [self.run_r[i].width() for i in range(4)] + [self.sit_r.width(), self.groom_r[0].width()]
         cand += [self.crouch_r[0].width(), self.crouch_r[1].width(), self.sleep_r.width(), self.stretch_r[0].width(),
@@ -316,6 +543,8 @@ class Iru(QWidget):
         self.groomLen = 0.0
         self.swipeT = -1.0
         self.swipeCool = 0.0
+        self.dancing = False
+        self.danceT = 0.0
         self.sniffing = False
         self.sniffT = 0.0
         self.napping = False
@@ -356,6 +585,13 @@ class Iru(QWidget):
         self.tray = None
         if use_tray:
             self._setup_tray()
+
+        self.audio = None
+        if cfg.get("dance", True):
+            try:
+                self.audio = AudioWatch()
+            except Exception:
+                self.audio = None
 
         # start a bit left of the cursor
         cur = QCursorPos()
@@ -493,6 +729,10 @@ class Iru(QWidget):
         scratch_on = lmb and self.antics
         speed = 520.0 * (self.speed_pct / 100.0)
 
+        music_now = bool(self.audio is not None and self.audio.music and self.audio.level > 0.01)
+        if not music_now:
+            self.dancing = False
+
         # rest target: left of and below the cursor
         R = self.dw * 0.27
         tx = cx - R
@@ -528,7 +768,7 @@ class Iru(QWidget):
 
             if self.napping:
                 self.napAnim += dt
-                if self.cursorStillT < 0.25 or alen < max(30.0, self.sp.sit_r.width() * 0.80):
+                if self.cursorStillT < 0.25 or alen < max(30.0, self.sp.sit_r.width() * 0.80) or music_now:
                     self.napping = False
                     self.napCool = now + 30.0
                     if self.antics:
@@ -547,6 +787,17 @@ class Iru(QWidget):
                 if self.swipeT > 0.24:
                     self.swipeT = -1.0
                     self.swipeCool = 1.0 + self.rnd.random() * 1.4
+                changed = True
+            elif music_now and not self.grooming and not self.bellyUp and not self.sniffing and not self.stalking and self.stretching < 0:
+                # music is playing: the routine - moonwalk glide, spin, standing on toes (3.2 s loop)
+                self.dancing = True
+                self.danceT += dt
+                if (self.danceT % 3.2) < 1.0:
+                    # moonwalk: she glides BACKWARD, i.e. opposite to the way she faces
+                    gx = self.cx + (1.0 if self.dir < 0 else -1.0) * 48.0 * dt
+                    half = self.dw * 0.60
+                    if vleft + half < gx < vright - half:
+                        self.cx = gx
                 changed = True
             elif dist > GO_D or (not flipped and self.cx > cx - 10.0):
                 self.sitting = False
@@ -745,6 +996,7 @@ class Iru(QWidget):
         rot = 0.0
         draw_zzz = False
         draw_hearts = False
+        draw_notes = False
         img = None
 
         if not self.sitting and self.swipeT < 0:
@@ -795,6 +1047,23 @@ class Iru(QWidget):
             img = sp.groom_l[gi] if face_left else sp.groom_r[gi]
             low = gi in (0, 3)
             bob = self.dh * 0.012 if low else -self.dh * 0.018
+        elif self.dancing and self.sitting:
+            # 3.2 s routine: moonwalk (0-1.0 s) -> spin (1.0-1.6 s) -> standing on toes (1.6-3.2 s)
+            dtm = self.danceT % 3.2
+            if dtm < 1.0:
+                dk = int(dtm / 0.25) % 2
+            elif dtm < 1.6:
+                dk = 2 + int((dtm - 1.0) / 0.30) % 2
+            else:
+                dk = 4
+            img = sp.dance_l[dk] if face_left else sp.dance_r[dk]
+            if dk in (2, 3):
+                rot = ((dtm - 1.0) / 0.6) * 330.0                     # the spin: a twirl across the two spin frames
+            elif dk == 4:
+                bob = -abs(math.sin(self.danceT * 5.0)) * sp.dh * 0.012   # toe bounce
+            else:
+                bob = -abs(math.sin(dtm * 2.0 * math.pi * 2.0)) * sp.dh * 0.012   # moonwalk bob
+            draw_notes = True
         elif self.napping and self.sitting:
             img = sp.sleep_l if face_left else sp.sleep_r
             sq = 1.0 + 0.012 * math.sin(self.napAnim * 2.2)
@@ -807,7 +1076,8 @@ class Iru(QWidget):
             draw_hearts = True
 
         self.paint_state = dict(img=img, ox=ox, oy=oy, bob=bob, sq=sq, rot=rot,
-                                zzz=draw_zzz, hearts=draw_hearts, nap=self.napAnim, purr=self.purrUntil)
+                                zzz=draw_zzz, hearts=draw_hearts, notes=draw_notes,
+                                nap=self.napAnim, purr=self.purrUntil)
         self.move(int(round(self.cx - self.W / 2.0)), int(round(self.cy - self.H / 2.0)))
         self.update()
 
@@ -851,6 +1121,8 @@ class Iru(QWidget):
             self._draw_zzz(p, st["nap"])
         if st["hearts"]:
             self._draw_hearts(p, st["purr"])
+        if st.get("notes"):
+            self._draw_notes(p)
         p.end()
 
     def _draw_zzz(self, p, nap_anim):
@@ -875,6 +1147,27 @@ class Iru(QWidget):
             p.drawText(QRectF(zx + 1.5, zy + 1.5, 80, 40), int(Qt.AlignmentFlag.AlignLeft), "Z")
             p.setPen(QColor(255, 255, 255, alpha))
             p.drawText(QRectF(zx, zy, 80, 40), int(Qt.AlignmentFlag.AlignLeft), "Z")
+
+    def _draw_notes(self, p):
+        W, H, dw, dh = self.W, self.H, self.dw, self.dh
+        base_x = W / 2.0 + dw * 0.22
+        base_y = H / 2.0 - dh * 0.34
+        for i in range(2):
+            phase = (self.danceT * 0.45 + i * 0.5) % 1.0
+            t = phase
+            alpha = int(240 * math.sin(math.pi * t))
+            if alpha < 10:
+                continue
+            f = QFont("DejaVu Sans")
+            f.setPixelSize(max(9, int(round(dh * (0.30 + 0.07 * i)))))
+            f.setBold(True)
+            nx = base_x + t * dw * 0.34 + i * 7
+            ny = base_y - t * dh * 0.62 - i * 5
+            p.setFont(f)
+            p.setPen(QColor(0, 0, 0, alpha // 3))
+            p.drawText(QRectF(nx + 1.5, ny + 1.5, 80, 50), int(Qt.AlignmentFlag.AlignLeft), "\u266A")
+            p.setPen(QColor(150, 220, 255, alpha))
+            p.drawText(QRectF(nx, ny, 80, 50), int(Qt.AlignmentFlag.AlignLeft), "\u266A")
 
     def _draw_hearts(self, p, purr_until):
         now = self.now()
@@ -918,6 +1211,7 @@ def main():
     ap.add_argument("--no-antics", action="store_true", help="disable naps, belly-up, zoomies, stalking, scratching")
     ap.add_argument("--no-playful", action="store_true", help="disable random paw swipes while resting")
     ap.add_argument("--tray-off", action="store_true", help="no system tray icon")
+    ap.add_argument("--no-dance", action="store_true", help="do not listen to playback audio (no dancing)")
     ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, VERSION))
     args = ap.parse_args()
 
@@ -932,6 +1226,8 @@ def main():
         cfg["antics"] = False
     if args.no_playful:
         cfg["playful"] = False
+    if args.no_dance:
+        cfg["dance"] = False
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)

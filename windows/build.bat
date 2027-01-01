@@ -36,6 +36,11 @@ taskkill /IM Iru.exe /F >nul 2>&1
  -resource:sprites\cat_stretch2.png,cat_stretch2.png ^
  -resource:sprites\cat_stretch3.png,cat_stretch3.png ^
  -resource:sprites\cat_stretch4.png,cat_stretch4.png ^
+ -resource:sprites\cat_dance.png,cat_dance.png ^
+ -resource:sprites\cat_dance2.png,cat_dance2.png ^
+ -resource:sprites\cat_dance3.png,cat_dance3.png ^
+ -resource:sprites\cat_dance4.png,cat_dance4.png ^
+ -resource:sprites\cat_dance5.png,cat_dance5.png ^
  -resource:sprites\cat_swipe.png,cat_swipe.png ^
  -resource:sprites\cat_top.png,cat_top.png ^
  -resource:sprites\cat_top2.png,cat_top2.png ^
