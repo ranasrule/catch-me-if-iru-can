@@ -5,6 +5,11 @@ chases your mouse cursor around.
 
 ![Iru the Siamese desktop pet](media/iru-demo.gif)
 
+*One loop, every trick: chase → sniff the cursor → paw swipe → groom → belly rubs → zoomies →
+stalk & pounce → nap (Zzz) → wake-up stretch → scratch the screen while you drag → sit & purr.*
+
+![Iru chasing the cursor on the desktop](media/screenshot.png)
+
 Windows and Linux · free & open source (MIT) · no account, no telemetry, no installer
 
 ---
@@ -91,7 +96,8 @@ build.bat        & rem produces Iru.exe with sprites + icon embedded
 ```
 linux/      iru.py — the PySide6 pet, sprites/ (the 35 frames), test_headless.py (smoke test)
 windows/    Program.cs — the single-file C# WinForms pet, sprites/, cat.ico, build.bat
-media/      demo gif + preview
+media/      iru-demo.gif (the scenario), screenshot.png
+tools/      make_demo_gif.py — rebuilds the demo GIF and screenshot from the sprites
 .github/    CI: builds Iru.exe on Windows and checks the Linux script on every push
 ```
 
