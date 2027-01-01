@@ -34,14 +34,14 @@ import time
 
 try:
     from PySide6.QtCore import Qt, QTimer, QPoint, QRectF, QSize
-    from PySide6.QtGui import QPainter, QPixmap, QColor, QFont, QTransform, QIcon, QRadialGradient, QPainterPath, QPolygonF
+    from PySide6.QtGui import QPainter, QPixmap, QColor, QFont, QTransform, QIcon, QRadialGradient, QPainterPath, QPolygonF, QPen
     from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu
 except ImportError:
     sys.stderr.write("Catch Me If Iru Can needs PySide6:  pip install PySide6\n")
     sys.exit(1)
 
 APP_NAME = "Catch Me If Iru Can"
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(HERE, "sprites")
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".config", "iru", "config.json")
@@ -1188,12 +1188,12 @@ class Iru(QWidget):
         draw_w = img.width() * sq * self.spin_sqx
         draw_h = img.height() * sq
         if self.spin_active:
-            # motion smear: a few fainter copies at slightly earlier angles of the turn
-            for k in (3, 2, 1):
-                tk = self.spin_theta - k * 0.28
+            # motion smear: a fan of fading silhouettes from slightly earlier angles of the turn
+            for k in (6, 5, 4, 3, 2, 1):
+                tk = self.spin_theta - k * 0.13
                 sk = max(0.10, abs(math.cos(tk)))
                 gw = draw_w * sk
-                p.setOpacity(0.40 if k == 1 else (0.25 if k == 2 else 0.13))
+                p.setOpacity(0.62 - k * 0.085)
                 p.drawPixmap(QRectF(-gw / 2.0, -draw_h / 2.0 - piv, gw, draw_h), img,
                              QRectF(0, 0, img.width(), img.height()))
             p.setOpacity(1.0)

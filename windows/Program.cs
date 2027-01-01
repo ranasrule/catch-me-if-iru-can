@@ -1694,13 +1694,13 @@ namespace CatChase
             gBuf.RotateTransform((float)rot);
             if (spinActive)
             {
-                // motion smear: a few fainter copies at slightly earlier angles of the turn
-                for (int k = 3; k >= 1; k--)
+                // motion smear: a fan of fading silhouettes from slightly earlier angles of the turn
+                for (int k = 6; k >= 1; k--)
                 {
-                    double tk = spinTheta - k * 0.28;
+                    double tk = spinTheta - k * 0.13;
                     float sk = (float)Math.Max(0.10, Math.Abs(Math.Cos(tk)));
                     float gw = drawW * sk;
-                    float al = k == 1 ? 0.40f : (k == 2 ? 0.25f : 0.13f);
+                    float al = 0.62f - k * 0.085f;                 // 0.535 down to 0.11
                     using (ImageAttributes ia = new ImageAttributes())
                     {
                         ColorMatrix cm = new ColorMatrix();
